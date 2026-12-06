@@ -45,6 +45,8 @@ def stop_app(app):
 
 
 class PackagedServiceCase(unittest.TestCase):
+    school_key = "isolated-e2e-school-key-for-local-test-only"
+
     @classmethod
     def setUpClass(cls):
         directory = tempfile.TemporaryDirectory(prefix="vuniq-e2e-")
@@ -61,6 +63,12 @@ class PackagedServiceCase(unittest.TestCase):
         cls.addClassCleanup(thread.join)
         cls.addClassCleanup(cls.bot.shutdown)
 
+        cls.start_app()
+
+    @classmethod
+    def start_app(cls):
+        tmp = cls.state / "tmp"
+        media = cls.state / "bot-api"
         log = cls.state / "app.log"
         with log.open("wb") as output:
             app = subprocess.Popen([
@@ -71,7 +79,9 @@ class PackagedServiceCase(unittest.TestCase):
                 f"--telegram.local-api-port={cls.bot.server_port}", "--telegram.feedback-admin-ids=42,44",
                 "--telegram.reference-enabled=true", "--telegram.feedback-uploads-enabled=false",
                 "--telegram.high-chat-ids=50",
+                f"--school.access-key={cls.school_key}",
             ], cwd=cls.state, stdout=output, stderr=subprocess.STDOUT)
+        cls.app = app
         cls.addClassCleanup(stop_app, app)
         # Tomcat reports the port after binding it. No reserve/release race between test runs.
         deadline = time.monotonic() + 45
@@ -85,6 +95,58 @@ class PackagedServiceCase(unittest.TestCase):
 
 
 class PackagedServiceTest(PackagedServiceCase):
+    def test_school_invite_activates_high_for_one_private_chat(self):
+        body = {"version": 1, "status": "ACTIVE", "startsAt": "2020-01-01T00:00:00Z",
+                "endsAt": "2099-01-01T00:00:00Z"}
+        def verify_delivery(copies):
+            source = self.state / "bot-api" / f"school-{copies}.mp4"
+            make_video(source, "96x160")
+            self.bot.media[source.name] = source
+            self.bot.message(51, document={"file_id": source.name, "file_name": source.name,
+                                           "file_size": source.stat().st_size})
+            for index in range(1, copies + 1):
+                result = self.bot.wait_for("sendVideo", 51)
+                self.assertIn(f"копия {index}/{copies}", result["caption"])
+                self.assertTrue(result["video"])
+            self.bot.wait_for("sendMessage", 51, "Все копии отправлены")
+
+        def sync(expected, key):
+            with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)) as client:
+                client.request("PUT", "/internal/school/enrollments/19", json.dumps(body),
+                               {"Content-Type": "application/json", "Authorization": "Bearer " + key})
+                response = client.getresponse()
+                self.assertEqual(expected, response.status)
+                return response.read()
+
+        sync(401, "unknown")
+        link = json.loads(sync(200, self.school_key))["activationUrl"]
+        self.assertEqual(link, json.loads(sync(200, self.school_key))["activationUrl"])
+        body["status"] = "REVOKED"
+        sync(409, self.school_key)
+        body["status"] = "ACTIVE"
+        command = "/start " + link.split("?start=")[1]
+        self.bot.message(51, text=command)
+        self.bot.wait_for("sendMessage", 51, "Учебный High")
+        stop_app(self.app)
+        type(self).start_app()
+        self.assertIsNone(json.loads(sync(200, self.school_key)).get("activationUrl"))
+        self.bot.message(52, text=command)
+        self.bot.wait_for("sendMessage", 52, "Приглашение недоступно")
+        self.bot.message(51, text="/settings")
+        self.bot.wait_for("sendMessage", 51, "Видео: 3 из 3")
+        verify_delivery(3)
+        body.update(version=2, status="REVOKED")
+        sync(200, self.school_key)
+        self.bot.message(51, text="/settings")
+        self.bot.wait_for("sendMessage", 51, "Видео: 1 из 1")
+        verify_delivery(1)
+        body.update(version=1, status="ACTIVE")
+        older = json.loads(sync(200, self.school_key))
+        self.assertEqual(2, older["version"])
+        self.assertIsNone(older.get("activationUrl"))
+        self.bot.message(51, text=command)
+        self.bot.wait_for("sendMessage", 51, "Приглашение недоступно")
+
     def upload(self, data):
         boundary = uuid4().hex
         body = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="sample.mov"\r\n'

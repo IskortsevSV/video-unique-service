@@ -121,13 +121,14 @@ public class TelegramPoller {
     }
 
     private void dispatch(tools.jackson.databind.JsonNode update) throws IOException {
-        var item = journal.stage(update);
+        var item = journal.stage(update, original -> TelegramHandler.schoolStart(original)
+                ? handler.prepareSchoolStart(original) : original);
         if (item.done() || item.active() || !item.ready()) {
             return;
         }
         BotJournal.set(item);
         try {
-            handler.handle(update);
+            handler.handle(item.update());
             item.finishDispatch();
         } catch (TelegramApiException ex) {
             if (ex.global()) {
