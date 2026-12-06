@@ -277,6 +277,8 @@ final class BotJournal {
         synchronized Snapshot snapshot(Snapshot requested) throws IOException {
             if (!data.containsKey("mode")) {
                 data.setProperty("mode", requested.mode());
+                data.setProperty("paid-base", requested.basePeriod());
+                data.setProperty("pro", Boolean.toString(requested.pro()));
                 data.setProperty("copies", Integer.toString(requested.copies()));
                 data.setProperty("speed", Double.toString(requested.speed()));
                 data.setProperty("scale", Double.toString(requested.scale()));
@@ -289,7 +291,8 @@ final class BotJournal {
                     Integer.parseInt(data.getProperty("copies")),
                     Double.parseDouble(data.getProperty("speed")),
                     Double.parseDouble(data.getProperty("scale")),
-                    Boolean.parseBoolean(data.getProperty("mirrorVideo", "false")));
+                    Boolean.parseBoolean(data.getProperty("mirrorVideo", "false")),
+                    data.getProperty("paid-base", ""), Boolean.parseBoolean(data.getProperty("pro", "false")));
         }
 
         synchronized int sent() {
@@ -329,7 +332,11 @@ final class BotJournal {
     }
 
     /** Фиксирует параметры обработки, выбранные при приёме задания. */
-    record Snapshot(String mode, int copies, double speed, double scale, boolean mirrorVideo) {
+    record Snapshot(String mode, int copies, double speed, double scale, boolean mirrorVideo,
+            String basePeriod, boolean pro) {
+        Snapshot(String mode, int copies, double speed, double scale, boolean mirrorVideo) {
+            this(mode, copies, speed, scale, mirrorVideo, "", false);
+        }
         Snapshot(String mode, int copies, double speed, double scale) {
             this(mode, copies, speed, scale, false);
         }

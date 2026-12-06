@@ -31,10 +31,12 @@ public final class BotScreens {
 
     static Object settingsKeys(BotUserStore.Profile p, CopyAccess access) {
         var rows = new ArrayList<List<Map<String, String>>>();
-        rows.add(
-                List.of(
-                        button((p.hard() ? "" : "✓ ") + "✨ Basic", "mode:basic"),
-                        button((p.hard() ? "✓ " : "") + "🔥 Hard", "mode:hard")));
+        var modes = new ArrayList<Map<String, String>>();
+        modes.add(button((p.hard() ? "" : "✓ ") + "✨ Basic", "mode:basic"));
+        if (access != CopyAccess.BASE) {
+            modes.add(button((p.hard() ? "✓ " : "") + "🔥 Hard", "mode:hard"));
+        }
+        rows.add(modes);
         addCopyButtons(rows, "Видео", "video:", access.selected(p, false), access.videos);
         rows.add(List.of(button("Отразить по горизонтали · " + (p.mirrorVideo() ? "вкл ✓" : "выкл"),
                 p.mirrorVideo() ? "mirror:off" : "mirror:on")));
@@ -61,7 +63,7 @@ public final class BotScreens {
                 + "Создавай варианты фото и видео в несколько нажатий.\n\n"
                 + "✨ <b>Basic</b> — мягкое изменение скорости и масштаба.\n"
                 + "🔥 <b>Hard</b> — более заметные изменения и коррекция цвета.\n\n"
-                + "🎁 <b>Тестовый доступ: бесплатно</b>\nВыбери число копий отдельно для фото и видео в /settings.\n\n"
+                + "Свой тариф можно посмотреть в /subscription, а число копий выбрать в /settings.\n\n"
                 + "Отправь фото или видео сюда 👇\n"
                 + "SHA-256 показывает различие байтов, а не гарантирует уникальность для соцсетей.";
     }
@@ -73,8 +75,7 @@ public final class BotScreens {
                 + "Видео: " + access.selected(p, false) + " из " + access.videos
                 + " · Фото: " + access.selected(p, true) + " из " + access.photos + "\n\n"
                 + "Отражение меняет местами левую и правую стороны во всех копиях видео.\n"
-                + "Hard для видео приближает центр кадра и заметнее меняет цвет.\n\n"
-                + "Все функции сейчас бесплатны.";
+                + (access == CopyAccess.BASE ? "В тариф входит обработка Basic." : "Hard приближает центр кадра и заметнее меняет цвет.");
     }
 
     static String subscription(BotUserStore.Profile p, CopyAccess access) {
@@ -94,16 +95,7 @@ public final class BotScreens {
                 + " (Москва).\n\nДоступ: " + access.label + "\n"
                 + "Лимит для видео: " + access.videos + ".\n"
                 + "Лимит для фото: " + access.photos + ".\n\n"
-                + "Кнопки оплаты демонстрационные.";
-    }
-
-    static Object subscriptionKeys() {
-        return Map.of(
-                "inline_keyboard",
-                List.of(
-                        List.of(button("💎 Basic · 990 ₽ — демо", "pay:basic")),
-                        List.of(button("🚀 High · 4 990 ₽ — демо", "pay:pro")),
-                        List.of(button("← Главное меню", "home"))));
+                + "Доступ по покупке активируется по ссылке из письма.";
     }
 
     static String help(int maxInputMb) {

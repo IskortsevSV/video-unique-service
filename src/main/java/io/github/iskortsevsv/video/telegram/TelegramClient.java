@@ -262,11 +262,15 @@ public class TelegramClient {
      * @throws TelegramApiException если Telegram недоступен или вернул ошибку
      */
     public void download(String fileId, Path destination) {
+        download(fileId, destination, false);
+    }
+
+    void download(String fileId, Path destination, boolean pro) {
         var file = call(mediaHttp, "getFile", Map.of("file_id", fileId));
         String path = file.path("file_path").asText("");
         long declaredSize = file.path("file_size").asLong(0);
         if (properties.localApiFiles() != null) {
-            takeLocalDownload(path, destination, declaredSize);
+            takeLocalDownload(path, destination, declaredSize, pro);
             return;
         }
         properties.checkInputSize(declaredSize);
@@ -300,7 +304,7 @@ public class TelegramClient {
         }
     }
 
-    private void takeLocalDownload(String path, Path destination, long declaredSize) {
+    private void takeLocalDownload(String path, Path destination, long declaredSize, boolean pro) {
         try {
             Path source = Path.of(path);
             if (!source.isAbsolute()) {
@@ -313,7 +317,7 @@ public class TelegramClient {
             }
             // Transfer ownership to the crash-safe workspace without leaving a second copy.
             Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE);
-            properties.checkInputSize(Math.max(declaredSize, Files.size(destination)));
+            properties.checkInputSize(Math.max(declaredSize, Files.size(destination)), pro);
         } catch (IOException ex) {
             throw new TelegramApiException(5);
         } catch (java.nio.file.InvalidPathException ex) {

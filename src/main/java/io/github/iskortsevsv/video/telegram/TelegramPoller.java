@@ -121,6 +121,10 @@ public class TelegramPoller {
     }
 
     private void dispatch(tools.jackson.databind.JsonNode update) throws IOException {
+        if (update.path("message").path("text").asText("").strip()
+                .matches("(?is)/start(?:@\\w+)?\\s+pay_.*")) {
+            update = handler.prepareActivation(update);
+        }
         var item = journal.stage(update);
         if (item.done() || item.active() || !item.ready()) {
             return;

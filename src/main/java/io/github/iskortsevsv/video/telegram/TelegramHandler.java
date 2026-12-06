@@ -26,6 +26,7 @@ public class TelegramHandler {
     private final MediaBatchService batches;
     private final TelegramFeedback feedback;
     private final TelegramMaterials materials;
+    private final PaidAccess paid;
 
     public TelegramHandler(
             TelegramClient client,
@@ -34,7 +35,8 @@ public class TelegramHandler {
             BotJobs jobs,
             MediaBatchService batches,
             TelegramFeedback feedback,
-            TelegramMaterials materials) {
+            TelegramMaterials materials, PaidAccess paid) {
+        this.paid = paid;
         this.client = client;
         this.config = config;
         this.users = users;
@@ -42,6 +44,27 @@ public class TelegramHandler {
         this.batches = batches;
         this.feedback = feedback;
         this.materials = materials;
+    }
+
+    /** Погашает ссылку до журналирования, сохраняя для повтора только безопасную команду. */
+    JsonNode prepareActivation(JsonNode update) throws java.io.IOException {
+        var message = update.path("message");
+        String text = message.path("text").asText("").strip();
+        var chat = message.path("chat");
+        long id = chat.path("id").asLong();
+        boolean own = id > 0 && "private".equals(chat.path("type").asText())
+                && message.path("from").path("id").asLong() == id
+                && (config.allowedChatIds().isEmpty() || config.allowedChatIds().contains(id));
+        String[] parts = text.split("\\s+", 2);
+        boolean valid = own && parts.length == 2 && parts[0].matches("(?i)/start(?:@VUniq_bot)?")
+                && parts[1].startsWith("pay_") && paid.activate(id, parts[1].substring(4));
+        var safe = tools.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+        safe.put("update_id", update.path("update_id").asLong());
+        var safeMessage = safe.putObject("message");
+        safeMessage.set("chat", chat);
+        safeMessage.put("message_id", message.path("message_id").asLong());
+        safeMessage.put("text", valid ? "/vuniq_activated" : "/vuniq_invalid");
+        return safe;
     }
 
     /** Обрабатывает разрешённое обновление из личного чата или callback-запрос. */
@@ -80,8 +103,20 @@ public class TelegramHandler {
                 return;
             }
             var profile = users.get(id);
-            var access = config.highChatIds().contains(id) ? CopyAccess.HIGH : CopyAccess.BASIC;
+            var period = paid.current(id);
+            boolean high = config.highChatIds().contains(id);
+            var access = period == null ? (high ? CopyAccess.HIGH : CopyAccess.BASIC)
+                    : period.plan() == CopyAccess.BASE && high ? CopyAccess.BASE_HIGH : period.plan();
+            boolean basicOnly = access == CopyAccess.BASE;
+            if (basicOnly && profile.hard()) {
+                profile = new BotUserStore.Profile("basic", profile.videoCopies(), profile.photoCopies(),
+                        profile.mirrorVideo(), profile.originals(), profile.results(), profile.month());
+            }
             if (action.startsWith("mode:")) {
+                if (basicOnly && "mode:hard".equals(action)) {
+                    client.message(id, "Тариф Base включает режим Basic.");
+                    return;
+                }
                 profile = users.settings(id, action.substring(5), profile.videoCopies(), profile.photoCopies(),
                         profile.mirrorVideo());
                 action = "settings";
@@ -114,28 +149,29 @@ public class TelegramHandler {
                             BotScreens.settingsKeys(profile, access));
                     return;
                 }
-                case "/subscription", "subscription" -> {
+                case "/subscription", "subscription", "/vuniq_activated" -> {
                     show(
                             id,
                             callback,
                             message,
-                            BotScreens.subscription(profile, access),
-                            BotScreens.subscriptionKeys());
+                            period == null ? BotScreens.subscription(profile, access)
+                                    : paid.schedule(period),
+                            BotScreens.backKeys());
+                    return;
+                }
+                case "/vuniq_invalid" -> {
+                    client.message(id, "Ссылка недействительна или покупка уже привязана к другому аккаунту.");
                     return;
                 }
                 case "pay:basic", "pay:pro" -> {
                     client.screen(
                             id,
-                            "🧪 <b>Оплата пока не подключена</b>\n\n"
-                                + "Это демонстрационная кнопка. Деньги не списываются, подписка не"
-                                + " оформляется.\n"
-                                + "Лимиты копий указаны в /settings. Для обработки отправь"
-                                + " файл.",
+                            "Эта кнопка устарела. Деньги не списываются. Ваш доступ — в /subscription.",
                             BotScreens.homeKeys());
                     return;
                 }
                 case "/help", "help", "upload" -> {
-                    show(id, callback, message, BotScreens.help(config.maxInputMb()), BotScreens.backKeys());
+                    show(id, callback, message, BotScreens.help(access == CopyAccess.PRO && config.localApiFiles() != null ? 500 : config.maxInputMb()), BotScreens.backKeys());
                     return;
                 }
                 case "/start", "/menu", "home" -> {
@@ -165,7 +201,7 @@ public class TelegramHandler {
                 client.screen(id, BotScreens.help(config.maxInputMb()), BotScreens.homeKeys());
                 return;
             }
-            config.checkInputSize(media.path("file_size").asLong(0));
+            config.checkInputSize(media.path("file_size").asLong(0), access == CopyAccess.PRO);
             String name =
                     media.path("file_name")
                             .asText(photo ? "photo.jpg" : message.has("video") ? "video.mp4" : "")
@@ -181,7 +217,9 @@ public class TelegramHandler {
                             : options(caption);
             int copies = access.selected(profile, photo);
             var snapshot = BotJournal.snapshot(new BotJournal.Snapshot(
-                    profile.mode(), copies, options.speed(), options.scale(), !photo && profile.mirrorVideo()));
+                    profile.mode(), copies, options.speed(), options.scale(), !photo && profile.mirrorVideo(),
+                    period != null && period.plan() == CopyAccess.BASE && !high ? period.id() : "",
+                    access == CopyAccess.PRO));
             long progress =
                     client.screen(
                             id,
@@ -193,16 +231,32 @@ public class TelegramHandler {
                             Map.of("inline_keyboard", List.of()));
             boolean isPhoto = photo;
             String fileId = media.path("file_id").asText();
-            if (!jobs.submit(
-                    id,
-                    () ->
-                            batches.run(
-                                    id,
-                                    message.path("message_id").asLong(),
-                                    progress,
-                                    fileId,
-                                    isPhoto,
-                                    snapshot))) {
+            Runnable process = () -> {
+                try {
+                    if (!snapshot.basePeriod().isEmpty()
+                            && !paid.admit(snapshot.basePeriod(), message.path("message_id").asLong())) {
+                        client.edit(id, progress, "Все 50 исходников этого периода Base использованы.",
+                                BotScreens.backKeys());
+                        return;
+                    }
+                } catch (java.io.IOException ex) {
+                    throw new java.io.UncheckedIOException(ex);
+                }
+                long source = message.path("message_id").asLong();
+                try {
+                    batches.run(id, source, progress, fileId, isPhoto, snapshot);
+                } finally {
+                    if (!snapshot.basePeriod().isEmpty() && BotJournal.current() != null
+                            && BotJournal.sent() == 0 && !BotJournal.uncertain()) {
+                        try {
+                            paid.release(snapshot.basePeriod(), source);
+                        } catch (java.io.IOException ex) {
+                            throw new java.io.UncheckedIOException(ex);
+                        }
+                    }
+                }
+            };
+            if (!(snapshot.pro() ? jobs.submitPro(id, process) : jobs.submit(id, process))) {
                 client.edit(
                         id,
                         progress,
