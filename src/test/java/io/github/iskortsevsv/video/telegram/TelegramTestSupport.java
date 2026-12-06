@@ -11,6 +11,6 @@ final class TelegramTestSupport {
         var store = new FeedbackStore(config);
         return new TelegramHandler(client, config, users, jobs, batches,
                 new TelegramFeedback(client, config, store),
-                new TelegramMaterials(client, config, store, new MaterialArchive(config, null), jobs));
+                new TelegramMaterials(client, config, store, new MaterialArchive(config, null), jobs), new PaidAccess(config, ""));
     }
 }

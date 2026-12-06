@@ -63,7 +63,10 @@ public class MediaBatchService {
         try (var progress = new BatchProgress(client, chat, progressMessage, profile.copies())) {
             try {
                 service.withInput(
-                        path -> client.download(fileId, path),
+                        path -> {
+                            if (profile.pro()) client.download(fileId, path, true);
+                            else client.download(fileId, path);
+                        },
                         (input, workspace) -> {
                             String before = hashes.sha256(input);
                             Set<String> seen = new HashSet<>();
@@ -163,7 +166,8 @@ public class MediaBatchService {
                                 + " исходников и "
                                 + current.results()
                                 + " копий.\n"
-                                + (current.originals() < 3
+                                + (profile.pro() || !profile.basePeriod().isEmpty() ? "Срок доступа — в /subscription."
+                                        : current.originals() < 3
                                         ? "🎁 В демонстрационном счётчике осталось "
                                                 + (3 - current.originals())
                                                 + " из 3 исходников."

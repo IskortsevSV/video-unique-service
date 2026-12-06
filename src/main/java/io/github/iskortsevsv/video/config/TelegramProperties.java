@@ -66,9 +66,15 @@ public record TelegramProperties(
 
     /** Проверяет размер входящего файла в байтах. */
     public void checkInputSize(long size) {
-        if (size > maxInputMb() * BYTES_PER_MB) {
+        checkInputSize(size, false);
+    }
+
+    /** Учитывает платный тариф только при использовании локального Bot API. */
+    public void checkInputSize(long size, boolean pro) {
+        int limit = pro && localApiFiles != null ? 500 : maxInputMb();
+        if (size > limit * BYTES_PER_MB) {
             throw new IllegalArgumentException(
-                    "Файл превышает " + maxInputMb() + " МБ. Отправьте файл меньшего размера.");
+                    "Файл превышает " + limit + " МБ. Отправьте файл меньшего размера.");
         }
     }
 

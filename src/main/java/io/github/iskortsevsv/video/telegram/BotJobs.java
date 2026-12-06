@@ -25,9 +25,21 @@ public class BotJobs {
                     new ArrayBlockingQueue<>(2),
                     Thread.ofPlatform().daemon().name("bot-media-", 0).factory());
 
+    private final ThreadPoolExecutor proWorkers = new ThreadPoolExecutor(1, 1, 0,
+            TimeUnit.SECONDS, new ArrayBlockingQueue<>(2),
+            Thread.ofPlatform().daemon().name("bot-pro-", 0).factory());
+
+    synchronized boolean submitPro(long chat, Runnable action) {
+        return submitTo(proWorkers, chat, action);
+    }
+
     /** Добавляет задание в ограниченную очередь, если у чата нет активного задания. */
     public synchronized boolean submit(long chat, Runnable action) {
-        if (workers.isShutdown()) {
+        return submitTo(workers, chat, action);
+    }
+
+    private boolean submitTo(ThreadPoolExecutor pool, long chat, Runnable action) {
+        if (pool.isShutdown()) {
             throw new RejectedExecutionException("Telegram jobs are stopping");
         }
         if (!busy.add(chat)) {
@@ -38,7 +50,7 @@ public class BotJobs {
             item.scheduled();
         }
         try {
-            workers.execute(
+            pool.execute(
                     () -> {
                         BotJournal.set(item);
                         try {
@@ -85,10 +97,13 @@ public class BotJobs {
     /** Останавливает очередь и прерывает исполняемые задания. */
     @PreDestroy
     public synchronized void stop() {
+        proWorkers.shutdownNow();
         workers.shutdownNow();
     }
     /** Ждёт выхода воркера, включая завершение записи журнала и очистки файлов. */
     boolean awaitTermination(java.time.Duration timeout) throws InterruptedException {
-        return workers.awaitTermination(Math.max(0, timeout.toNanos()), TimeUnit.NANOSECONDS);
+        long deadline = System.nanoTime() + timeout.toNanos();
+        return workers.awaitTermination(Math.max(0, timeout.toNanos()), TimeUnit.NANOSECONDS)
+                && proWorkers.awaitTermination(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
     }
 }

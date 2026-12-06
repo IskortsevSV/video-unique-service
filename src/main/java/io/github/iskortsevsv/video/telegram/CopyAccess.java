@@ -3,7 +3,10 @@ package io.github.iskortsevsv.video.telegram;
 /** Определяет доступное число копий с одного исходника независимо от режима обработки. */
 enum CopyAccess {
     BASIC("Базовый", 1, 3),
-    HIGH("High", 3, 10);
+    HIGH("High", 3, 10),
+    BASE("Base", 5, 5),
+    BASE_HIGH("Base + High", 5, 10),
+    PRO("PRO", 10, 10);
 
     final String label;
     final int videos;
