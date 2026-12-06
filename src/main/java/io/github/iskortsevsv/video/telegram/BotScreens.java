@@ -54,6 +54,12 @@ public final class BotScreens {
         }
     }
 
+    static String schoolAccess(java.time.Instant until) {
+        var date = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
+                .withZone(java.time.ZoneId.of("Europe/Moscow"));
+        return "\n\n🎓 Учебный High от Ozhivi действует до " + date.format(until) + " (МСК).";
+    }
+
     static String home(String name) {
         return "Привет, "
                 + escape(name)

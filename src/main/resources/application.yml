@@ -1,5 +1,8 @@
 server:
   address: ${SERVER_ADDRESS:127.0.0.1}
+school:
+  access-key: ${SCHOOL_ACCESS_KEY:}
+  bot-username: ${SCHOOL_BOT_USERNAME:VUniq_bot}
 spring:
   servlet:
     multipart:

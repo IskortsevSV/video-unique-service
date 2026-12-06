@@ -2,6 +2,7 @@ package io.github.iskortsevsv.video.telegram;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -13,11 +14,13 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /** Локальный журнал принятых обновлений. Медиафайлы в журнале не сохраняются. */
 final class BotJournal {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(BotJournal.class);
     private static final ThreadLocal<Item> CURRENT = new ThreadLocal<>();
+    private static final Pattern SCHOOL_INVITATION = Pattern.compile("edu_[0-9a-z]{1,13}_[A-Za-z0-9_-]{43}");
     private final Path directory;
     private final JsonMapper mapper = new JsonMapper();
     private final Set<Long> active = ConcurrentHashMap.newKeySet();
@@ -26,7 +29,17 @@ final class BotJournal {
         directory = offset.toAbsolutePath().resolveSibling(offset.getFileName() + ".jobs");
     }
 
-    synchronized Item stage(JsonNode update) throws IOException {
+    /** Готовит сохраняемую команду один раз, до первого подтверждения offset. */
+    @FunctionalInterface
+    interface PrepareUpdate {
+        JsonNode prepare(JsonNode update) throws IOException;
+    }
+
+    Item stage(JsonNode update) throws IOException {
+        return stage(update, original -> original);
+    }
+
+    synchronized Item stage(JsonNode update, PrepareUpdate prepare) throws IOException {
         Files.createDirectories(directory);
         long id = update.path("update_id").asLong();
         Path path = directory.resolve(id + ".properties");
@@ -45,16 +58,35 @@ final class BotJournal {
             p = new Properties();
         }
         if (p.isEmpty()) {
+            JsonNode durable = prepare.prepare(update);
             p.setProperty(
                     "update",
                     Base64.getEncoder()
                             .encodeToString(
-                                    update.toString()
+                                    journalText(durable)
                                             .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
             p.setProperty("sent", "0");
             write(path, p);
         }
         return new Item(this, id, path, p);
+    }
+
+    private String journalText(JsonNode update) {
+        String text = update.toString();
+        if (!SCHOOL_INVITATION.matcher(text).find()) {
+            return text;
+        }
+        // Telegram can return the invitation inside a quote, link, filename or inline keyboard.
+        var copy = update.deepCopy();
+        for (String field : List.of("text", "caption", "url", "file_name", "callback_data", "data")) {
+            for (var parent : copy.findParents(field)) {
+                if (parent instanceof ObjectNode object && object.path(field).isString()) {
+                    object.put(field, SCHOOL_INVITATION.matcher(object.path(field).asString())
+                            .replaceAll("[приглашение]"));
+                }
+            }
+        }
+        return copy.toString();
     }
 
     synchronized List<JsonNode> pending() throws IOException {
@@ -230,6 +262,10 @@ final class BotJournal {
 
         boolean done() {
             return "true".equals(data.getProperty("done"));
+        }
+
+        JsonNode update() {
+            return owner.decodeUpdate(data);
         }
 
         boolean active() {

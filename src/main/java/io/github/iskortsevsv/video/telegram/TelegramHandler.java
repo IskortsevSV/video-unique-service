@@ -8,6 +8,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashSet;
 import java.util.List;
@@ -26,6 +27,7 @@ public class TelegramHandler {
     private final MediaBatchService batches;
     private final TelegramFeedback feedback;
     private final TelegramMaterials materials;
+    private final SchoolAccess school;
 
     public TelegramHandler(
             TelegramClient client,
@@ -34,7 +36,8 @@ public class TelegramHandler {
             BotJobs jobs,
             MediaBatchService batches,
             TelegramFeedback feedback,
-            TelegramMaterials materials) {
+            TelegramMaterials materials,
+            SchoolAccess school) {
         this.client = client;
         this.config = config;
         this.users = users;
@@ -42,6 +45,7 @@ public class TelegramHandler {
         this.batches = batches;
         this.feedback = feedback;
         this.materials = materials;
+        this.school = school;
     }
 
     /** Обрабатывает разрешённое обновление из личного чата или callback-запрос. */
@@ -50,11 +54,8 @@ public class TelegramHandler {
         var query = update.path("callback_query");
         var message = callback ? query.path("message") : update.path("message");
         var chat = message.path("chat");
-        if (!chat.path("type").asText().equals("private")) {
-            return;
-        }
         long id = chat.path("id").asLong();
-        if (!config.allowedChatIds().isEmpty() && !config.allowedChatIds().contains(id)) {
+        if (!allowedPrivateChat(chat)) {
             return;
         }
         if (callback && query.path("from").path("id").asLong() != id) {
@@ -80,7 +81,14 @@ public class TelegramHandler {
                 return;
             }
             var profile = users.get(id);
-            var access = config.highChatIds().contains(id) ? CopyAccess.HIGH : CopyAccess.BASIC;
+            if (!callback && "/school_invite_unavailable".equals(action)) {
+                client.message(id, "Приглашение недоступно. Запросите новую ссылку в школе Ozhivi.");
+                return;
+            }
+            var schoolUntil = school.activeUntil(id);
+            var access = config.highChatIds().contains(id) || schoolUntil.isPresent()
+                    ? CopyAccess.HIGH : CopyAccess.BASIC;
+            String schoolInfo = schoolUntil.map(BotScreens::schoolAccess).orElse("");
             if (action.startsWith("mode:")) {
                 profile = users.settings(id, action.substring(5), profile.videoCopies(), profile.photoCopies(),
                         profile.mirrorVideo());
@@ -110,7 +118,7 @@ public class TelegramHandler {
                             id,
                             callback,
                             message,
-                            BotScreens.settings(profile, access),
+                            BotScreens.settings(profile, access) + schoolInfo,
                             BotScreens.settingsKeys(profile, access));
                     return;
                 }
@@ -119,7 +127,7 @@ public class TelegramHandler {
                             id,
                             callback,
                             message,
-                            BotScreens.subscription(profile, access),
+                            BotScreens.subscription(profile, access) + schoolInfo,
                             BotScreens.subscriptionKeys());
                     return;
                 }
@@ -143,7 +151,7 @@ public class TelegramHandler {
                             id,
                             callback,
                             message,
-                            BotScreens.home(chat.path("first_name").asText("друг")),
+                            BotScreens.home(chat.path("first_name").asText("друг")) + schoolInfo,
                             BotScreens.homeKeys());
                     return;
                 }
@@ -215,6 +223,32 @@ public class TelegramHandler {
         } catch (java.io.IOException ex) {
             throw new java.io.UncheckedIOException("Cannot persist Telegram state", ex);
         }
+    }
+
+    private boolean allowedPrivateChat(JsonNode chat) {
+        return "private".equals(chat.path("type").asText()) && (config.allowedChatIds().isEmpty()
+                || config.allowedChatIds().contains(chat.path("id").asLong()));
+    }
+
+    static boolean schoolStart(JsonNode update) {
+        String text = update.path("message").path("text").asText("");
+        return text.startsWith("/start") && text.matches("(?s)/start(?:@[A-Za-z0-9_]+)?\\s+edu_.*");
+    }
+
+    /** До записи команды в журнал фиксирует владельца, для повтора сохраняет только нужный ответ. */
+    JsonNode prepareSchoolStart(JsonNode update) throws java.io.IOException {
+        var original = update.path("message");
+        var chat = original.path("chat");
+        String[] parts = original.path("text").asText().strip().split("\\s+", 2);
+        boolean claimed = allowedPrivateChat(chat) && school.acceptsStartCommand(parts[0])
+                && school.activate(parts[1], chat.path("id").asLong());
+        var result = tools.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+        result.set("update_id", update.path("update_id"));
+        ObjectNode message = result.putObject("message");
+        message.set("chat", chat);
+        message.set("message_id", original.path("message_id"));
+        message.put("text", claimed ? "/start" : "/school_invite_unavailable");
+        return result;
     }
 
     private void show(long chat, boolean callback, JsonNode message, String text, Object keyboard) {
