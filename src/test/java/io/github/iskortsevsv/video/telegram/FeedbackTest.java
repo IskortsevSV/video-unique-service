@@ -54,7 +54,7 @@ class FeedbackTest {
         var client = mock(TelegramClient.class);
         var feedback = new TelegramFeedback(client, config(), store);
         var message = new JsonMapper().readTree("{\"from\":{\"is_bot\":true},\"message_id\":42}");
-        var export = new FeedbackStore.Export("job-a", new ProcessingOptions(1.04, .94, true), 1.029, true);
+        var export = new FeedbackStore.Export("job-a", new ProcessingOptions(1.04, .94, true), 1.029, true, null);
         var outcomes = new String[] {"ok", "dup", "dup", "limited", "low", "upload"};
         for (int i = 0; i < outcomes.length; i++) {
             String id = store.prepare(42, 7, i + 1, false, "hard", "video-v3", export);

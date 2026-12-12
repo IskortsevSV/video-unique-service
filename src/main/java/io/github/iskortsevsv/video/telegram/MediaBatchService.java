@@ -14,7 +14,6 @@ import org.springframework.stereotype.Service;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
-import java.util.Locale;
 import java.util.Set;
 
 /** Организует скачивание, создание и отправку нескольких копий медиа. */
@@ -163,40 +162,13 @@ public class MediaBatchService {
                                     result = comparison.compare(output, options.speed(), options.mirrorVideo());
                                 }
                                 progress.state(i, "Отправка 📤");
-                                String caption =
-                                        "✨ <b>"
-                                                + (photo ? "Фото" : "Видео")
-                                                + " · копия "
-                                                + (i + 1)
-                                                + "/"
-                                                + profile.copies()
-                                                + "</b>\nРежим: "
-                                                + (creative != null ? "🎞 Creative" : profile.hard() ? "🔥 Hard" : "Basic")
-                                                + (useV3 ? " · " + version : "")
-                                                + (profile.edit().parts().isEmpty() ? ""
-                                                        : "\nМонтаж, с · " + profile.edit().ranges())
-                                                + "\n\n▫️ SHA-256 до:\n<code>"
-                                                + before
-                                                + "</code>\n▫️ SHA-256 после:\n<code>"
-                                                + after
-                                                + "</code>\n\n"
-                                                + (photo
-                                                        ? ""
-                                                        : "Скорость: " + options.speed() + "x\n")
-                                                + "Масштаб: " + (useV3
-                                                        ? String.format(Locale.ROOT, "%.4f", scale)
-                                                        : Double.toString(options.scale()))
-                                                + "x\n"
-                                                + (useV3 ? report(result, dubbed) : variantKey != null && profile.hard()
-                                                        ? "Hard приближает центр кадра и меняет цвет. "
-                                                        : "Чёрные поля — результат масштаба. ")
-                                                + "\n✅ Обработка завершена.\n"
-                                                + "Разные хеши не"
-                                                + " гарантируют уникальность для соцсетей.";
+                                String caption = photo
+                                        ? photoCaption(i + 1, profile, before, after, options.scale())
+                                        : videoCaption(i + 1, profile);
                                 String feedbackId = feedback.prepare(chat, reply, i + 1, photo,
                                         profile.mode(), version, useV3
                                                 ? new FeedbackStore.Export(variantKey, options, scale,
-                                                        !profile.edit().parts().isEmpty()) : null);
+                                                        !profile.edit().parts().isEmpty(), result) : null);
                                 sendWithRetry(chat, reply, output, caption, photo,
                                         TelegramFeedback.resultButton(feedbackId));
                                 BotJournal.delivered(i + 1);
@@ -286,51 +258,18 @@ public class MediaBatchService {
         }
     }
 
-    private static String report(VideoComparison.Result result, boolean dubbed) {
-        if (result == null || result.original() == null) {
-            return "\nСравнение недоступно.\n";
-        }
-        String scope = switch (result.coverage()) {
-            case START -> "начало, длительность неизвестна";
-            case FULL -> "по всей длине, 4 кадра/с исходника";
-            case DISTRIBUTED -> "начало, середина и конец";
-        };
-        return "\nСходство · " + scope + "\n"
-                + "С исходником " + scores(result.original(), result.audio(), dubbed)
-                + (result.previous() == null ? "" : "С предыдущей копией "
-                        + scores(result.previous(), result.audio(), dubbed))
-                + "Чем ближе к 1, тем сильнее сходство. Это не прогноз публикации.\n"
-                + quality(result.quality());
+    private static String videoCaption(int copy, BotJournal.Snapshot profile) {
+        String mode = profile.creative() != null ? "🎞 Creative" : profile.hard() ? "🔥 Hard" : "Basic";
+        return "✨ <b>Видео · копия " + copy + "/" + profile.copies() + "</b>\nРежим: " + mode;
     }
 
-    private static String quality(VideoComparison.Quality quality) {
-        if (quality == null || quality.frames() < 3) {
-            return "Для проверки яркости мало кадров.\n";
-        }
-        var warnings = new java.util.ArrayList<String>();
-        if (quality.borders()) {
-            warnings.add("тёмные поля");
-        }
-        if (quality.shadows()) {
-            warnings.add("потерю деталей в тенях");
-        }
-        if (quality.highlights()) {
-            warnings.add("пересвет");
-        }
-        return "Проверено кадров · " + quality.frames() + "\n"
-                + (warnings.isEmpty() ? "Явных изменений полей и крайних яркостей не выявлено.\n"
-                        : "⚠️ Проверьте " + String.join(", ", warnings)
-                                + ". Первый участок около " + quality.firstWarningSecond() + " с.\n");
-    }
-
-    private static String scores(VideoComparison.Scores scores, boolean audio, boolean dubbed) {
-        return "· кадры " + value(scores.frames())
-                + (dubbed ? " · авторская озвучка"
-                        : audio ? " · динамика громкости " + value(scores.volume()) : " · без звука") + "\n";
-    }
-
-    private static String value(Double value) {
-        return value == null ? "нет данных" : String.format(Locale.ROOT, "%.3f", value);
+    private static String photoCaption(int copy, BotJournal.Snapshot profile,
+            String before, String after, double scale) {
+        return "✨ <b>Фото · копия " + copy + "/" + profile.copies() + "</b>\nРежим: "
+                + (profile.hard() ? "🔥 Hard" : "Basic")
+                + "\n\n▫️ SHA-256 до:\n<code>" + before + "</code>\n▫️ SHA-256 после:\n<code>"
+                + after + "</code>\n\nМасштаб: " + scale + "x\nЧёрные поля — результат масштаба. "
+                + "\n✅ Обработка завершена.\nРазные хеши не гарантируют уникальность для соцсетей.";
     }
 
     static ProcessingOptions variant(ProcessingOptions base, int index, boolean hard, boolean useV3) {
