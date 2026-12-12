@@ -173,7 +173,7 @@ final class BotJournal {
         }
         boolean snapshot = data.containsKey("mode") || data.containsKey("copies")
                 || data.containsKey("speed") || data.containsKey("scale") || data.containsKey("variant-key")
-                || data.containsKey("mirrorVideo");
+                || data.containsKey("mirrorVideo") || data.containsKey("video-version");
         if (snapshot) {
             int copies = Integer.parseInt(data.getProperty("copies"));
             if (!Set.of("true", "false").contains(data.getProperty("mirrorVideo", "false"))) {
@@ -186,6 +186,11 @@ final class BotJournal {
                     Double.parseDouble(data.getProperty("speed")), Double.parseDouble(data.getProperty("scale")));
             if (data.containsKey("variant-key")) {
                 UUID.fromString(data.getProperty("variant-key"));
+            }
+            if (data.containsKey("video-version")
+                    && (!"video-v3".equals(data.getProperty("video-version"))
+                            || !data.containsKey("variant-key"))) {
+                throw new IllegalArgumentException("Invalid video version");
             }
         } else if (sent != 0 || Boolean.parseBoolean(data.getProperty("sending"))) {
             throw new IllegalArgumentException("Missing job settings");
@@ -284,6 +289,7 @@ final class BotJournal {
                 data.setProperty("scale", Double.toString(requested.scale()));
                 data.setProperty("mirrorVideo", Boolean.toString(requested.mirrorVideo()));
                 data.setProperty("variant-key", UUID.randomUUID().toString());
+                data.setProperty("video-version", "video-v3");
                 persist();
             }
             return new Snapshot(
@@ -301,6 +307,10 @@ final class BotJournal {
 
         synchronized String variantKey() {
             return data.getProperty("variant-key");
+        }
+
+        synchronized String videoVersion() {
+            return data.getProperty("video-version", variantKey() == null ? "video-v1" : "video-v2");
         }
 
         synchronized boolean uncertain() {
@@ -369,6 +379,10 @@ final class BotJournal {
     /** Возвращает сохранённый ключ вариантов или null для старого задания. */
     static String variantKey() {
         return current() == null ? UUID.randomUUID().toString() : current().variantKey();
+    }
+
+    static String videoVersion() {
+        return current() == null ? "video-v3" : current().videoVersion();
     }
 
     static boolean uncertain() {

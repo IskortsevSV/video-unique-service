@@ -187,11 +187,26 @@ class BotDesignTest {
     }
 
     @Test
+    void hardV3KeepsFramingWhileLegacySeriesStillChangeScale() {
+        var defaults = new ProcessingOptions(1.04, .94, true);
+        for (int i = 0; i < 10; i++) {
+            var actual = MediaBatchService.variant(defaults, i, true, true);
+            assertEquals(.94, actual.scale());
+            assertTrue(actual.mirrorVideo());
+            assertEquals(1.04 + .006 * i, actual.speed(), .00001);
+        }
+        assertEquals(.886, MediaBatchService.variant(defaults, 9, true, false).scale());
+        var basic = new ProcessingOptions(1.01, .98);
+        assertEquals(MediaBatchService.variant(basic, 9, false, false),
+                MediaBatchService.variant(basic, 9, false, true));
+    }
+
+    @Test
     void variantsStayValidAtBoundsAndAreDifferent() {
         for (var base : List.of(new ProcessingOptions(.5, .5), new ProcessingOptions(2, 1))) {
             Set<ProcessingOptions> variants = new HashSet<>();
             for (int i = 0; i < 10; i++) {
-                variants.add(MediaBatchService.variant(base, i, true));
+                variants.add(MediaBatchService.variant(base, i, true, true));
             }
             assertEquals(10, variants.size());
         }
@@ -216,10 +231,10 @@ class BotDesignTest {
         doAnswer(
                         call -> {
                             Files.writeString(call.getArgument(1), "output");
-                            return null;
+                            return .98;
                         })
                 .when(videos)
-                .process(any(), any(), any(), anyBoolean(), any(), any(), any());
+                .process(any(), any(), any(), anyBoolean(), any(), any(), any(), eq(true));
         doThrow(new TelegramApiException(5))
                 .when(client)
                 .result(anyLong(), anyLong(), any(), anyString(), anyBoolean(), any());

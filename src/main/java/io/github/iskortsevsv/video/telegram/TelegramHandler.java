@@ -211,10 +211,7 @@ public class TelegramHandler {
                 throw new IllegalArgumentException("Отправьте MP4/MOV или JPEG/PNG.");
             }
             String caption = message.path("caption").asText("");
-            var options =
-                    caption.isBlank() && profile.hard()
-                            ? new ProcessingOptions(1.04, .94)
-                            : options(caption);
+            var options = options(caption, profile.hard() && (!photo || caption.isBlank()));
             int copies = access.selected(profile, photo);
             var snapshot = BotJournal.snapshot(new BotJournal.Snapshot(
                     profile.mode(), copies, options.speed(), options.scale(), !photo && profile.mirrorVideo(),
@@ -287,7 +284,12 @@ public class TelegramHandler {
     }
 
     static ProcessingOptions options(String caption) {
-        double speed = 1.01, scale = .98;
+        return options(caption, false);
+    }
+
+    static ProcessingOptions options(String caption, boolean hard) {
+        double speed = hard ? 1.04 : 1.01;
+        double scale = hard ? .94 : .98;
         Set<String> seen = new HashSet<>();
         if (!caption.isBlank()) {
             for (String item : caption.strip().split("\\s+")) {

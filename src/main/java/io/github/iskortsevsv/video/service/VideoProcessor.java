@@ -58,6 +58,11 @@ public class VideoProcessor {
     /** Метаданные одного исходного видео; длительность указана до изменения скорости. */
     public record VideoInfo(boolean audio, double durationSeconds) {}
 
+    /** Начинает сравнение внутри временного каталога текущей серии Telegram. */
+    public VideoComparison comparison(TemporaryWorkspace workspace, Path input, VideoInfo info) {
+        return new VideoComparison(runner, config, workspace, input, info.audio());
+    }
+
     /** Анализирует контейнер один раз для последующего создания нескольких копий. */
     public VideoInfo probe(Path input) {
         String probe =
@@ -104,14 +109,24 @@ public class VideoProcessor {
     /** Кодирует вариант с воспроизводимыми настройками кадрирования и цвета. */
     public void process(Path input, Path output, ProcessingOptions options, boolean hard,
             java.util.function.IntConsumer progress, VideoInfo info, String variantId) {
+        process(input, output, options, hard, progress, info, variantId, false);
+    }
+
+    /** Кодирует вариант и возвращает итоговый масштаб до округления до чётных пикселей. */
+    public double process(Path input, Path output, ProcessingOptions options, boolean hard,
+            java.util.function.IntConsumer progress, VideoInfo info, String variantId, boolean useV3) {
         double duration = info.durationSeconds() / options.speed();
-        var args =
-                new ArrayList<>(
-                        command(input, output, options, info.audio()));
+        var variant = variantId == null ? null : variant(variantId, hard);
+        double scale = options.scale() * (variant == null ? 1 : variant.zoom());
+        var args = new ArrayList<>(command(input, output, options, info.audio(),
+                useV3 ? scale : options.scale()));
         if (variantId != null) {
             int index = args.indexOf("-vf") + 1;
-            args.set(index, args.get(index) + variantFilter(variantId, hard));
-            args.addAll(args.size() - 1, List.of("-metadata", "comment=VUniq variant " + variantId));
+            String crop = hard && !useV3 ? "," + geometry(variant.zoom()) : "";
+            args.set(index, args.get(index) + crop + variant.color());
+            if (!useV3) {
+                args.addAll(args.size() - 1, List.of("-metadata", "comment=VUniq variant " + variantId));
+            }
         } else if (hard) {
             int index = args.indexOf("-vf") + 1;
             args.set(index, args.get(index) + ",eq=contrast=1.04:saturation=1.06:brightness=0.01");
@@ -139,37 +154,39 @@ public class VideoProcessor {
                     }
                 });
         progress.accept(100);
+        return scale;
     }
 
-    private static String variantFilter(String variantId, boolean hard) {
+    private record Variant(String color, double zoom) {}
+
+    private static Variant variant(String variantId, boolean hard) {
         var random = new Random(variantId.hashCode());
         double contrast = hard ? random.nextDouble(1.07, 1.15) : random.nextDouble(.99, 1.025);
         double saturation = hard ? random.nextDouble(1.08, 1.20) : random.nextDouble(.96, 1.04);
         double brightness = hard ? random.nextDouble(-.025, .025) : random.nextDouble(-.01, .01);
         String color = String.format(Locale.ROOT,
                 ",eq=contrast=%.5f:saturation=%.5f:brightness=%.5f", contrast, saturation, brightness);
-        if (!hard) {
-            return color;
-        }
-        double zoom = random.nextDouble(1.08, 1.14);
-        // Round up when enlarging, then round down to recover the original even dimensions.
-        String crop = String.format(Locale.ROOT,
-                ",scale=ceil(iw*%.8f/2)*2:ceil(ih*%.8f/2)*2"
-                        + ",crop=trunc((iw/%.8f+0.000001)/2)*2:trunc((ih/%.8f+0.000001)/2)*2,setsar=1",
-                zoom, zoom, zoom, zoom);
-        return crop + color;
+        return new Variant(color, hard ? random.nextDouble(1.08, 1.14) : 1);
     }
 
     List<String> command(Path input, Path output, ProcessingOptions options, boolean audio) {
-        String filter =
-                String.format(
-                        Locale.ROOT,
-                        "scale=trunc(iw*%.8f/2)*2:trunc(ih*%.8f/2)*2,pad=ceil(iw/%.8f/2)*2:ceil(ih/%.8f/2)*2:(ow-iw)/2:(oh-ih)/2:black,setsar=1,setpts=(PTS-STARTPTS)/%.8f",
-                        options.scale(),
-                        options.scale(),
-                        options.scale(),
-                        options.scale(),
-                        options.speed());
+        return command(input, output, options, audio, options.scale());
+    }
+
+    private static String geometry(double scale) {
+        // Округление в обратную сторону на втором шаге восстанавливает чётные размеры.
+        String geometry = scale > 1
+                ? "scale=ceil(iw*%.8f/2)*2:ceil(ih*%.8f/2)*2,"
+                        + "crop=trunc((iw/%.8f+0.000001)/2)*2:trunc((ih/%.8f+0.000001)/2)*2"
+                : "scale=trunc(iw*%.8f/2)*2:trunc(ih*%.8f/2)*2,"
+                        + "pad=ceil(iw/%.8f/2)*2:ceil(ih/%.8f/2)*2:(ow-iw)/2:(oh-ih)/2:black";
+        return String.format(Locale.ROOT, geometry + ",setsar=1", scale, scale, scale, scale);
+    }
+
+    private List<String> command(Path input, Path output, ProcessingOptions options,
+            boolean audio, double scale) {
+        String filter = geometry(scale)
+                + String.format(Locale.ROOT, ",setpts=(PTS-STARTPTS)/%.8f", options.speed());
         var args =
                 new ArrayList<>(
                         List.of(

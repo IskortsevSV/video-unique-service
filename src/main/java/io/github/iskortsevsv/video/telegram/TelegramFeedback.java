@@ -16,6 +16,8 @@ import java.util.Map;
 class TelegramFeedback {
     private static final Map<String, String> RESULTS = Map.of(
             "ok", "Без предупреждения", "dup", "Распознан повтор",
+            "upload", "Ошибка загрузки", "limited", "Уведомление об ограничении показов",
+            "low", "Мало просмотров без уведомления",
             "err", "Другая ошибка", "wait", "Ещё не проверял");
     private static final Map<String, String> FORMATS = Map.of(
             "trial", "Пробный Reels", "reel", "Обычный Reels", "post", "Пост",
@@ -46,7 +48,8 @@ class TelegramFeedback {
         }
         var report = store.stats(Instant.now());
         var chunk = new StringBuilder("Обратная связь за 30 дней по дате выдачи копии. "
-                + "Результаты сообщают пользователи.");
+                + "Результаты сообщают пользователи. Доля повторов учитывает только ответы "
+                + "«Без предупреждения» и «Распознан повтор». Серии считаются с video-v3.");
         if (report.isEmpty()) {
             chunk.append("\nВыданных копий пока нет.");
         }
@@ -70,13 +73,21 @@ class TelegramFeedback {
         long messageId = message.path("message_id").asLong();
         store.delivered(id, chat);
         String prefix = "fb:" + id;
+        boolean photo = "Фото".equals(row.getProperty("media"));
         if (fields.length == 2) {
-            client.editButtons(chat, messageId, keys(List.of(
-                    BotScreens.button("✅ " + RESULTS.get("ok"), prefix + ":ok"),
-                    BotScreens.button("🔁 " + RESULTS.get("dup"), prefix + ":dup"),
-                    BotScreens.button("⚠️ " + RESULTS.get("err"), prefix + ":err"),
-                    BotScreens.button("⏳ " + RESULTS.get("wait"), prefix + ":wait"),
-                    BotScreens.button("← Назад", prefix + ":back"))));
+            var buttons = new java.util.ArrayList<Map<String, String>>();
+            buttons.add(BotScreens.button("✅ " + RESULTS.get("ok"), prefix + ":ok"));
+            buttons.add(BotScreens.button(photo ? "🔁 Распознан повтор" : "🔁 Уведомление о повторе",
+                    prefix + ":dup"));
+            if (!photo) {
+                for (String code : List.of("upload", "limited", "low")) {
+                    buttons.add(BotScreens.button(RESULTS.get(code), prefix + ":" + code));
+                }
+            }
+            buttons.add(BotScreens.button("⚠️ " + RESULTS.get("err"), prefix + ":err"));
+            buttons.add(BotScreens.button("⏳ " + RESULTS.get("wait"), prefix + ":wait"));
+            buttons.add(BotScreens.button("← Назад", prefix + ":back"));
+            client.editButtons(chat, messageId, keys(buttons));
             return;
         }
         String result = fields[2];
@@ -84,7 +95,7 @@ class TelegramFeedback {
             showSaved(chat, messageId, id, row.getProperty("result"));
             return;
         }
-        if (!RESULTS.containsKey(result)) {
+        if (!RESULTS.containsKey(result) || (photo && List.of("upload", "limited", "low").contains(result))) {
             throw new IllegalArgumentException("Неизвестный результат публикации.");
         }
         if ("wait".equals(result) && fields.length == 3) {
@@ -92,7 +103,6 @@ class TelegramFeedback {
             showSaved(chat, messageId, id, result);
             return;
         }
-        boolean photo = "Фото".equals(row.getProperty("media"));
         var allowed = photo ? List.of("post", "carousel", "other") : List.of("trial", "reel", "other");
         if (fields.length == 3) {
             client.editButtons(chat, messageId, keys(allowed.stream()

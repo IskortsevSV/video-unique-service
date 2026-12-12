@@ -3,6 +3,7 @@ package io.github.iskortsevsv.video.telegram;
 import io.github.iskortsevsv.video.dto.ProcessingOptions;
 import io.github.iskortsevsv.video.service.HashService;
 import io.github.iskortsevsv.video.service.PhotoProcessor;
+import io.github.iskortsevsv.video.service.VideoComparison;
 import io.github.iskortsevsv.video.service.VideoProcessor;
 import io.github.iskortsevsv.video.service.VideoService;
 
@@ -11,6 +12,7 @@ import org.springframework.stereotype.Service;
 
 import java.nio.file.Files;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 /** Организует скачивание, создание и отправку нескольких копий медиа. */
@@ -73,6 +75,10 @@ public class MediaBatchService {
                             var info = !photo && BotJournal.sent() < profile.copies()
                                     ? videos.probe(input) : null;
                             String variantKey = photo ? null : BotJournal.variantKey();
+                            String version = photo ? "photo-v1" : BotJournal.videoVersion();
+                            boolean useV3 = version.equals("video-v3");
+                            var comparison = useV3 && info != null
+                                    ? videos.comparison(workspace, input, info) : null;
                             for (int i = 0; i < profile.copies(); i++) {
                                 if (i < BotJournal.sent()) {
                                     progress.state(i, "Завершено ✅");
@@ -82,7 +88,8 @@ public class MediaBatchService {
                                     throw new java.io.IOException("Interrupted");
                                 }
                                 int index = i;
-                                var options = variant(base, i, profile.hard());
+                                var options = variant(base, i, profile.hard(), useV3);
+                                double scale = options.scale();
                                 var output =
                                         workspace.file(
                                                 "VUniq-" + (i + 1) + (photo ? ".jpg" : ".mp4"));
@@ -91,7 +98,7 @@ public class MediaBatchService {
                                     photos.process(
                                             input, output, options.scale(), profile.hard(), i + 1);
                                 } else {
-                                    videos.process(
+                                    scale = videos.process(
                                             input,
                                             output,
                                             options,
@@ -106,13 +113,18 @@ public class MediaBatchService {
                                                                     + percent
                                                                     + "%"),
                                             info,
-                                            variantKey == null ? null : variantKey + "-" + i);
+                                            variantKey == null ? null : variantKey + "-" + i, useV3);
                                 }
                                 String after = hashes.sha256(output);
                                 if (after.equals(before) || !seen.add(after)) {
                                     throw new IllegalArgumentException(
                                             "Не удалось получить разные копии этого файла."
                                                     + " Попробуйте другие настройки.");
+                                }
+                                VideoComparison.Result result = null;
+                                if (comparison != null) {
+                                    progress.state(i, "Сравнение с исходником");
+                                    result = comparison.compare(output, options.speed(), options.mirrorVideo());
                                 }
                                 progress.state(i, "Отправка 📤");
                                 String caption =
@@ -124,6 +136,7 @@ public class MediaBatchService {
                                                 + profile.copies()
                                                 + "</b>\nРежим: "
                                                 + (profile.hard() ? "🔥 Hard" : "Basic")
+                                                + (useV3 ? " · " + version : "")
                                                 + "\n\n▫️ SHA-256 до:\n<code>"
                                                 + before
                                                 + "</code>\n▫️ SHA-256 после:\n<code>"
@@ -132,18 +145,19 @@ public class MediaBatchService {
                                                 + (photo
                                                         ? ""
                                                         : "Скорость: " + options.speed() + "x\n")
-                                                + "Масштаб: "
-                                                + options.scale()
-                                                + "x\n\n"
-                                                + "✅ Обработка завершена.\n"
-                                                + (variantKey != null && profile.hard()
+                                                + "Масштаб: " + (useV3
+                                                        ? String.format(Locale.ROOT, "%.4f", scale)
+                                                        : Double.toString(options.scale()))
+                                                + "x\n"
+                                                + (useV3 ? report(result) : variantKey != null && profile.hard()
                                                         ? "Hard приближает центр кадра и меняет цвет. "
                                                         : "Чёрные поля — результат масштаба. ")
+                                                + "\n✅ Обработка завершена.\n"
                                                 + "Разные хеши не"
                                                 + " гарантируют уникальность для соцсетей.";
                                 String feedbackId = feedback.prepare(chat, reply, i + 1, photo,
-                                        profile.mode(), photo ? "photo-v1"
-                                                : variantKey == null ? "video-v1" : "video-v2");
+                                        profile.mode(), version, useV3
+                                                ? new FeedbackStore.Export(variantKey, options, scale) : null);
                                 sendWithRetry(chat, reply, output, caption, photo,
                                         TelegramFeedback.resultButton(feedbackId));
                                 BotJournal.delivered(i + 1);
@@ -230,10 +244,33 @@ public class MediaBatchService {
         }
     }
 
-    static ProcessingOptions variant(ProcessingOptions base, int index, boolean hard) {
+    private static String report(VideoComparison.Result result) {
+        if (result == null || result.original() == null) {
+            return "\nСравнение недоступно.\n";
+        }
+        return "\nСходство в начале ролика (до 6 с)\n"
+                + "С исходником " + scores(result.original(), result.audio())
+                + (result.previous() == null ? "" : "С предыдущей копией " + scores(result.previous(), result.audio()))
+                + "Чем ближе к 1, тем сильнее сходство. Это не прогноз публикации.\n";
+    }
+
+    private static String scores(VideoComparison.Scores scores, boolean audio) {
+        return "· кадры " + value(scores.frames())
+                + (audio ? " · динамика громкости " + value(scores.volume()) : " · без звука") + "\n";
+    }
+
+    private static String value(Double value) {
+        return value == null ? "нет данных" : String.format(Locale.ROOT, "%.3f", value);
+    }
+
+    static ProcessingOptions variant(ProcessingOptions base, int index, boolean hard, boolean useV3) {
         double step = (hard ? .006 : .003) * index;
         double speed = base.speed() + step <= 2 ? base.speed() + step : base.speed() - step;
         double scale = base.scale() - step >= .5 ? base.scale() - step : base.scale() + step;
+        if (hard && useV3) {
+            // Приближение уже меняется с ключом копии. Дополнительное уменьшение возвращало поля.
+            scale = base.scale();
+        }
         return new ProcessingOptions(
                 Math.round(speed * 10000) / 10000.0, Math.round(scale * 10000) / 10000.0, base.mirrorVideo());
     }

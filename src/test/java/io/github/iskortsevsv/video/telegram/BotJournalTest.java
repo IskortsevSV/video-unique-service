@@ -25,13 +25,31 @@ class BotJournalTest {
         new BotJournal(offset).stage(update).snapshot(profile);
         Path record = directory.resolve("offset.jobs/100.properties");
         Files.write(record, Files.readAllLines(record).stream()
-                .filter(line -> !line.startsWith("variant-key=") && !line.startsWith("mirrorVideo="))
+                .filter(line -> !line.startsWith("variant-key=") && !line.startsWith("mirrorVideo=")
+                        && !line.startsWith("video-version="))
                 .toList());
 
         var restored = new BotJournal(offset).stage(update);
         assertEquals(new BotJournal.Snapshot("hard", 3, 1.04, .94),
                 restored.snapshot(new BotJournal.Snapshot("hard", 3, 1.04, .94, true)));
         assertNull(restored.variantKey());
+        assertEquals("video-v1", restored.videoVersion());
+    }
+
+    @Test
+    void recoversV2WithoutUpgradingPartiallyDeliveredSeries() throws Exception {
+        var offset = directory.resolve("offset");
+        var update = new JsonMapper().readTree("{\"update_id\":100}");
+        var item = new BotJournal(offset).stage(update);
+        item.snapshot(new BotJournal.Snapshot("hard", 3, 1.04, .94));
+        item.delivered(1);
+        Path record = directory.resolve("offset.jobs/100.properties");
+        Files.write(record, Files.readAllLines(record).stream()
+                .filter(line -> !line.startsWith("video-version=")).toList());
+        var restored = new BotJournal(offset).stage(update);
+        assertEquals("video-v2", restored.videoVersion());
+        assertEquals(item.variantKey(), restored.variantKey());
+        assertEquals(1, restored.sent());
     }
 
     @ParameterizedTest
@@ -64,6 +82,7 @@ class BotJournalTest {
         assertEquals(1, replay.sent());
         assertEquals(nextDeliveryUncertain, replay.uncertain());
         assertEquals(originalKey, replay.variantKey());
+        assertEquals("video-v3", replay.videoVersion());
         replay.complete();
         assertTrue(recovered.pending().isEmpty());
         recovered.prune(100);

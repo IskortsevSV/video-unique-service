@@ -36,6 +36,11 @@ class TelegramTests {
     @Test
     void parsesDefaultsAndOverridesAndRejectsBadCaptions() {
         assertEquals(new ProcessingOptions(1.01, .98), TelegramHandler.options(""));
+        assertEquals(new ProcessingOptions(1.04, .94), TelegramHandler.options("", true));
+        assertEquals(new ProcessingOptions(1.2, .94), TelegramHandler.options("speed=1.2", true));
+        assertEquals(new ProcessingOptions(1.04, .85), TelegramHandler.options("scale=.85", true));
+        assertEquals(new ProcessingOptions(1.1, .9), TelegramHandler.options("speed=1.1 scale=.9", true));
+        assertThrows(IllegalArgumentException.class, () -> TelegramHandler.options("speed=2.1", true));
         assertEquals(
                 new ProcessingOptions(1.2, .9), TelegramHandler.options("scale=0.9 speed=1.2"));
         for (String caption :

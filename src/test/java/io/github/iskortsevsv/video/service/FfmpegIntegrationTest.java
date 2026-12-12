@@ -3,6 +3,7 @@ package io.github.iskortsevsv.video.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -81,6 +82,69 @@ class FfmpegIntegrationTest {
                                     .substring(9));
             assertTrue(duration > 1.4 && duration < 1.9, probe);
             assertNotEquals(new HashService().sha256(input), new HashService().sha256(output));
+        }
+    }
+
+    @Test
+    void hardV3FillsVerticalFrameForAllTenCopiesAndReplaysDeterministically() throws Exception {
+        Path input = directory.resolve("white.mp4");
+        runner.run(List.of(ffmpeg, "-y", "-f", "lavfi", "-i",
+                "color=white:size=180x320:rate=25:duration=1", "-c:v", "libx264", input.toString()), timeout);
+        var info = processor.probe(input);
+        var hashes = new HashService();
+        String first = null;
+        for (int i = 0; i <= 10; i++) {
+            int index = i % 10;
+            Path output = directory.resolve("hard-" + i + ".mp4");
+            var options = new ProcessingOptions(1.04 + .006 * index, .94);
+            double scale = processor.process(input, output, options, true, p -> {}, info, "job-" + index, true);
+            assertTrue(scale >= 1.015 && scale <= 1.072);
+            assertEquals("180,320", videoDimensions(output));
+            Path pixels = directory.resolve("frame.gray");
+            runner.run(List.of(ffmpeg, "-y", "-v", "error", "-i", output.toString(),
+                    "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", pixels.toString()), timeout);
+            byte[] frame = Files.readAllBytes(pixels);
+            assertEquals(180 * 320, frame.length);
+            for (int corner : new int[]{0, 179, frame.length - 180, frame.length - 1}) {
+                assertTrue(Byte.toUnsignedInt(frame[corner]) > 200, "Dark edge in copy " + index);
+            }
+            if (i == 0) {
+                first = hashes.sha256(output);
+            } else if (i == 10) {
+                assertEquals(first, hashes.sha256(output));
+            }
+        }
+    }
+
+    @Test
+    void comparesShortSamplesWithAndWithoutAudioAndToleratesMissingSample() throws Exception {
+        try (var workspace = new TemporaryWorkspace(directory)) {
+            Path input = workspace.file("input.mp4");
+            runner.run(List.of(ffmpeg, "-y", "-f", "lavfi", "-i",
+                    "testsrc2=size=180x320:rate=30:duration=3", "-f", "lavfi", "-i",
+                    "sine=frequency=440:duration=3", "-af", "afade=t=in:d=3",
+                    "-c:v", "libx264", "-c:a", "aac", input.toString()), timeout);
+            var info = processor.probe(input);
+            var comparison = processor.comparison(workspace, input, info);
+            var identity = comparison.compare(input, 1, false);
+            assertEquals(1, identity.original().frames(), 1e-8);
+            assertEquals(1, identity.original().volume(), 1e-8);
+            assertNull(identity.previous());
+            Path output = workspace.file("result.mp4");
+            var options = new ProcessingOptions(1.04, .94, true);
+            processor.process(input, output, options, true, p -> {}, info, "job-1", true);
+            var result = comparison.compare(output, options.speed(), true);
+            assertEquals(result.original(), result.previous());
+            assertTrue(result.original().frames() > .5);
+            assertTrue(result.original().volume() > .95);
+            Path muted = workspace.file("muted.mp4");
+            runner.run(List.of(ffmpeg, "-y", "-i", input.toString(), "-an", "-c:v", "copy",
+                    muted.toString()), timeout);
+            var silent = processor.comparison(workspace, muted, processor.probe(muted));
+            assertNull(silent.compare(muted, 1, false).original().volume());
+            assertNull(comparison.compare(workspace.file("missing.mp4"), 1, false).original());
+            assertFalse(Files.exists(workspace.file("comparison.gray")));
+            assertFalse(Files.exists(workspace.file("comparison.pcm")));
         }
     }
 

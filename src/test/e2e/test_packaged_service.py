@@ -208,6 +208,11 @@ class MirrorVideoTest(PackagedServiceCase):
                 for index in range(1, 4):
                     copy = bot.wait_for("sendVideo", chat)
                     self.assertIn(f"копия {index}/3", copy["caption"])
+                    self.assertIn("video-v3", copy["caption"])
+                    self.assertIn("С исходником · кадры", copy["caption"])
+                    self.assertEqual(index > 1, "С предыдущей копией" in copy["caption"])
+                    self.assertIn("динамика громкости" if audio else "без звука", copy["caption"])
+                    self.assertLessEqual(len(copy["caption"]), 1024)
                     output = self.state / "check.mp4"
                     output.write_bytes(copy["video"])
                     info = probe(output)
@@ -221,6 +226,22 @@ class MirrorVideoTest(PackagedServiceCase):
                     self.assertGreater(right - left if mirror else left - right, 50)
                     self.assertLess(max(frame[:2]), 25)
                 bot.wait_for("sendMessage", chat, "Все копии отправлены")
+
+        # Hard is still active. A partial override must keep the other Hard default.
+        for caption, speed, scale in [("scale=0.94", "1.04", 0.94), ("speed=1.2", "1.2", 0.94)]:
+            # The local Bot API file is consumed by the previous job.
+            subprocess.run([FFMPEG, "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
+                            "testsrc2=s=180x320:r=25:d=2", "-c:v", "libx264", source],
+                           check=True, timeout=20)
+            bot.message(chat, caption=caption, document={
+                "file_id": source.name, "file_name": source.name, "file_size": source.stat().st_size})
+            for index in range(3):
+                result = bot.wait_for("sendVideo", chat)
+                if index == 0:
+                    self.assertIn(f"Скорость: {speed}x", result["caption"])
+                zoom = float(result["caption"].split("Масштаб: ")[1].split("x")[0])
+                self.assertTrue(scale * 1.08 <= zoom <= scale * 1.14, zoom)
+            bot.wait_for("sendMessage", chat, "Все копии отправлены")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 package io.github.iskortsevsv.video.telegram;
 
 import io.github.iskortsevsv.video.config.TelegramProperties;
+import io.github.iskortsevsv.video.dto.ProcessingOptions;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
@@ -13,8 +14,10 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.TreeMap;
 
 /** Хранит выдачу копий и их текущие оценки независимо от очереди обработки. */
@@ -27,8 +30,16 @@ class FeedbackStore {
         root = config.offsetFile().toAbsolutePath().resolveSibling("feedback");
     }
 
-    synchronized String prepare(long chat, long sourceMessage, int copy, boolean photo,
+    /** Параметры готовой копии. В журнале отзывов нет пути, имени или содержимого файла. */
+    record Export(String series, ProcessingOptions options, double effectiveScale) {}
+
+    String prepare(long chat, long sourceMessage, int copy, boolean photo,
             String mode, String version) throws IOException {
+        return prepare(chat, sourceMessage, copy, photo, mode, version, null);
+    }
+
+    synchronized String prepare(long chat, long sourceMessage, int copy, boolean photo,
+            String mode, String version, Export export) throws IOException {
         String id;
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(
@@ -45,6 +56,13 @@ class FeedbackStore {
             row.setProperty("mode", mode);
             row.setProperty("version", version);
             row.setProperty("copy", Integer.toString(copy));
+            if (export != null) {
+                row.setProperty("series", export.series());
+                row.setProperty("speed", Double.toString(export.options().speed()));
+                row.setProperty("scale", Double.toString(export.options().scale()));
+                row.setProperty("effectiveScale", Double.toString(export.effectiveScale()));
+                row.setProperty("mirror", Boolean.toString(export.options().mirrorVideo()));
+            }
             TelegramStateFiles.write(path, row);
         }
         return id;
@@ -88,11 +106,10 @@ class FeedbackStore {
                     }
                     String group = row.getProperty("media") + " · " + row.getProperty("mode")
                             + " · " + row.getProperty("version");
-                    String result = row.getProperty("result", "");
-                    groups.computeIfAbsent(group, ignored -> new Counts()).add(result);
+                    groups.computeIfAbsent(group, ignored -> new Counts()).add(row);
                     String format = row.getProperty("format", "");
                     if (!format.isEmpty()) {
-                        formats.computeIfAbsent(group + " · " + format, ignored -> new Counts()).add(result);
+                        formats.computeIfAbsent(group + " · " + format, ignored -> new Counts()).add(row);
                     }
                 }
             }
@@ -115,20 +132,43 @@ class FeedbackStore {
 
     private static final class Counts {
         private int issued, untouched, passed, duplicate, other;
+        private int upload, limited, low, previous, previousDuplicates;
+        private final Set<String> series = new HashSet<>();
+        private final Set<String> duplicateSeries = new HashSet<>();
+        private final Set<String> duplicateChats = new HashSet<>();
 
-        void add(String result) {
+        void add(Properties row) {
             issued++;
+            String result = row.getProperty("result", "");
+            if (row.containsKey("series")) {
+                series.add(row.getProperty("series"));
+                if (result.equals("dup")) {
+                    duplicateSeries.add(row.getProperty("series"));
+                }
+            }
+            if ("yes".equals(row.getProperty("previous")) && (result.equals("ok") || result.equals("dup"))) {
+                previous++;
+                if (result.equals("dup")) {
+                    previousDuplicates++;
+                }
+            }
             switch (result) {
                 case "wait" -> untouched++;
                 case "ok" -> passed++;
-                case "dup" -> duplicate++;
+                case "dup" -> {
+                    duplicate++;
+                    duplicateChats.add(row.getProperty("chat"));
+                }
+                case "upload" -> upload++;
+                case "limited" -> limited++;
+                case "low" -> low++;
                 case "err" -> other++;
                 default -> { }
             }
         }
 
         String summary(boolean total) {
-            int tested = passed + duplicate + other;
+            int tested = passed + duplicate + other + upload + limited + low;
             int answered = tested + untouched;
             String coverage = total
                     ? "Выдано " + issued + ", ответили " + answered + "/" + issued
@@ -137,7 +177,14 @@ class FeedbackStore {
                     : "";
             return coverage + "Проверено " + tested + ", без предупреждения " + passed
                     + ", повторов " + duplicate + "/" + (passed + duplicate)
-                    + ", других ошибок " + other + ".";
+                    + ", других ошибок " + other + "."
+                    + (upload + limited + low == 0 ? "" : " Сбоев загрузки " + upload
+                            + ", ограничений показов " + limited + ", мало просмотров " + low + ".")
+                    + (previous == 0 ? "" : " Ранее публиковали · повторов "
+                            + previousDuplicates + "/" + previous + ".")
+                    + (series.isEmpty() ? "" : " Серий " + series.size()
+                            + ", с повтором " + duplicateSeries.size() + ".")
+                    + (duplicate == 0 ? "" : " Чатов с повтором " + duplicateChats.size() + ".");
         }
     }
 }
