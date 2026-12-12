@@ -186,6 +186,11 @@ public class VideoProcessor {
 
     private record Variant(String color, double zoom) {}
 
+    /** Возвращает то же приближение Hard, что и при кодировании, без запуска FFmpeg. */
+    public static double hardZoom(String variantId) {
+        return variant(variantId, true).zoom();
+    }
+
     // У каждого фрагмента свой seek. Это позволяет переставлять сцены без буферизации
     // всего декодированного исходника. Общие фильтры применяются один раз после склейки.
     private static void applyEdit(List<String> inputs, Path input, VideoInfo info,

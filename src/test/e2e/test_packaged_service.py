@@ -71,7 +71,12 @@ class PackagedServiceCase(unittest.TestCase):
         thread.start()
         cls.addClassCleanup(thread.join)
         cls.addClassCleanup(cls.bot.shutdown)
+        cls.start_app()
 
+    @classmethod
+    def start_app(cls):
+        tmp = cls.state / "tmp"
+        media = cls.state / "bot-api"
         log = cls.state / "app.log"
         with log.open("wb") as output:
             app = subprocess.Popen([
@@ -84,6 +89,7 @@ class PackagedServiceCase(unittest.TestCase):
                 "--telegram.high-chat-ids=50",
                 "--telegram.creative-chat-ids=44,50",
             ], cwd=cls.state, stdout=output, stderr=subprocess.STDOUT)
+        cls.app = app
         cls.addClassCleanup(stop_app, app)
         # Tomcat reports the port after binding it. No reserve/release race between test runs.
         deadline = time.monotonic() + 45
@@ -260,6 +266,58 @@ class CreativePilotTest(PackagedServiceCase):
         self.assertIn("Выдано 1,", report["text"])
 
 
+class RepeatVideoTest(PackagedServiceCase):
+    def test_same_bytes_new_upload_and_restart(self):
+        bot = self.bot
+        chat = 44
+
+        def upload(original, name, mode, caption=""):
+            source = bot.media[name]
+            source.write_bytes(original)
+            bot.message(chat, caption=caption, document={
+                "file_id": name, "file_name": name, "file_size": len(original)})
+            msg = bot.wait_for("sendVideo", chat)
+            bot.wait_for("sendMessage", chat, "Все копии отправлены")
+            row = self.video_result(msg, mode)
+            output = self.state / "repeat.mp4"
+            output.write_bytes(msg["video"])
+            duration = float(probe(output)["format"]["duration"])
+            self.assertAlmostEqual(6 / float(row["speed"]), duration, delta=.14)
+
+            def decoded(*args):
+                data = subprocess.check_output([FFMPEG, "-nostdin", "-v", "error", "-i", output,
+                                                *args, "-"], timeout=20)
+                self.assertTrue(data)
+                return hashlib.sha256(data).digest()
+
+            return (row, hashlib.sha256(msg["video"]).digest(),
+                    decoded("-an", "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo"),
+                    decoded("-vn", "-f", "s16le"))
+
+        for mode, tone in [("Basic", 440), ("🔥 Hard", 660)]:
+            bot.message(chat, text="/settings")
+            bot.click(bot.wait_for("sendMessage", chat, "Настройки обработки"), mode.split()[-1])
+            bot.wait_for("editMessageText", chat, "Настройки обработки")
+            source = bot.media["source.mp4"]
+            subprocess.run([FFMPEG, "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
+                            "testsrc2=s=240x320:r=25:d=6", "-f", "lavfi", "-i", f"sine=f={tone}:d=6",
+                            "-c:v", "libx264", "-c:a", "aac", source], check=True, timeout=20)
+            original = source.read_bytes()
+            first = upload(original, "source.mp4", mode)
+            self.assertEqual("1.01" if mode == "Basic" else "1.04", first[0]["speed"])
+            if mode == "Basic":
+                stop_app(self.app)
+                self.start_app()
+            second = upload(original, "copy.mp4", mode)
+            self.assertNotEqual(first[0]["speed"], second[0]["speed"])
+            self.assertNotEqual(first[0]["effectiveScale"], second[0]["effectiveScale"])
+            for i in range(1, 4):
+                self.assertNotEqual(first[i], second[i])
+            third = upload(original, "source.mp4", mode, "speed=1.2 scale=0.9")
+            self.assertEqual(("1.2", "0.9"), (third[0]["speed"], third[0]["scale"]))
+            self.assertEqual(3, len({first[1], second[1], third[1]}))
+
+
 class MirrorVideoTest(PackagedServiceCase):
     def test_outside_pilot_keeps_video_v2_even_for_feedback_admin(self):
         bot = self.bot
@@ -279,6 +337,7 @@ class MirrorVideoTest(PackagedServiceCase):
         bot.message(chat, document=document)
         result = bot.wait_for("sendVideo", chat)
         self.assertEqual("video-v2", self.video_result(result, "Basic")["version"])
+        self.assertFalse((self.state / "video-history" / f"{chat}.properties").exists())
         bot.wait_for("sendMessage", chat, "Все копии отправлены")
         bot.message(chat, text="/feedback_stats")
         bot.wait_for("sendMessage", chat, "video-v2")

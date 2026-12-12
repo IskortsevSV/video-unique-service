@@ -213,6 +213,45 @@ class BotDesignTest {
     }
 
     @Test
+    void retriesAnIdenticalFileAndNeverSendsAnExhaustedDuplicate() throws Exception {
+        var client = mock(TelegramClient.class);
+        var videos = mock(VideoProcessor.class);
+        var hashes = new HashService();
+        var users = new BotUserStore(config());
+        var service = new VideoService(videos, hashes, new VideoProperties("f", "p", Duration.ofSeconds(10), 1));
+        var batches = new MediaBatchService(client, service, videos, new PhotoProcessor(), hashes, users,
+                new FeedbackStore(config()));
+        doAnswer(call -> {
+            Files.writeString(call.getArgument(1, Path.class), "same source");
+            return null;
+        }).when(client).download(anyString(), any());
+        List<String> variants = new ArrayList<>();
+        doAnswer(call -> {
+            variants.add(call.getArgument(6));
+            Files.writeString(call.getArgument(1, Path.class), variants.size() == 3 ? "fresh" : "identical");
+            return .98;
+        }).when(videos).process(any(), any(), any(), anyBoolean(), any(), any(), any(), eq(true));
+        var journal = new BotJournal(directory.resolve("offset"));
+        for (int i = 1; i <= 3; i++) {
+            var item = journal.stage(new JsonMapper().readTree("{\"update_id\":" + i + "}"));
+            var profile = item.snapshot(new BotJournal.Snapshot("basic", 1, 1.01, .98),
+                    true, VideoHistory.Controls.AUTO);
+            BotJournal.set(item);
+            try {
+                batches.run(42, i, 9, "video", false, profile);
+            } finally {
+                BotJournal.set(null);
+            }
+            assertEquals(i == 3 ? 0 : 1, item.sent());
+        }
+        assertEquals(6, variants.size());
+        assertEquals(6, new HashSet<>(variants).size());
+        assertEquals(2, users.get(42).results());
+        verify(client, times(2)).result(eq(42L), anyLong(), any(), anyString(), eq(false), any());
+        verify(client).message(eq(42L), contains("Такая копия уже была"));
+    }
+
+    @Test
     void failedDeliveryDoesNotCountAndRemovesWorkspace() throws Exception {
         var client = mock(TelegramClient.class);
         var users = new BotUserStore(config());
