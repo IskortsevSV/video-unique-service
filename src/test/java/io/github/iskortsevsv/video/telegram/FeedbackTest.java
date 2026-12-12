@@ -54,7 +54,7 @@ class FeedbackTest {
         var client = mock(TelegramClient.class);
         var feedback = new TelegramFeedback(client, config(), store);
         var message = new JsonMapper().readTree("{\"from\":{\"is_bot\":true},\"message_id\":42}");
-        var export = new FeedbackStore.Export("job-a", new ProcessingOptions(1.04, .94, true), 1.029);
+        var export = new FeedbackStore.Export("job-a", new ProcessingOptions(1.04, .94, true), 1.029, true);
         var outcomes = new String[] {"ok", "dup", "dup", "limited", "low", "upload"};
         for (int i = 0; i < outcomes.length; i++) {
             String id = store.prepare(42, 7, i + 1, false, "hard", "video-v3", export);
@@ -69,6 +69,7 @@ class FeedbackTest {
         assertEquals("1.029", row.getProperty("effectiveScale"));
         String stats = String.join("\n", restarted.stats(Instant.now()));
         assertTrue(stats.contains("ответили 6/6"));
+        assertTrue(stats.contains("video-v3 · монтаж · Пробный Reels"));
         assertTrue(stats.contains("Ранее публиковали · повторов 2/3"));
         assertTrue(stats.contains("Серий 1, с повтором 1. Чатов с повтором 1"));
         assertTrue(stats.contains("Сбоев загрузки 1, ограничений показов 1, мало просмотров 1"));

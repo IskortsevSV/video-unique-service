@@ -31,7 +31,7 @@ class FeedbackStore {
     }
 
     /** Параметры готовой копии. В журнале отзывов нет пути, имени или содержимого файла. */
-    record Export(String series, ProcessingOptions options, double effectiveScale) {}
+    record Export(String series, ProcessingOptions options, double effectiveScale, boolean edited) {}
 
     String prepare(long chat, long sourceMessage, int copy, boolean photo,
             String mode, String version) throws IOException {
@@ -62,6 +62,7 @@ class FeedbackStore {
                 row.setProperty("scale", Double.toString(export.options().scale()));
                 row.setProperty("effectiveScale", Double.toString(export.effectiveScale()));
                 row.setProperty("mirror", Boolean.toString(export.options().mirrorVideo()));
+                row.setProperty("edited", Boolean.toString(export.edited()));
             }
             TelegramStateFiles.write(path, row);
         }
@@ -105,7 +106,8 @@ class FeedbackStore {
                         continue;
                     }
                     String group = row.getProperty("media") + " · " + row.getProperty("mode")
-                            + " · " + row.getProperty("version");
+                            + " · " + row.getProperty("version")
+                            + (Boolean.parseBoolean(row.getProperty("edited")) ? " · монтаж" : "");
                     groups.computeIfAbsent(group, ignored -> new Counts()).add(row);
                     String format = row.getProperty("format", "");
                     if (!format.isEmpty()) {

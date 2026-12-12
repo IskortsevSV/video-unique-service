@@ -1,5 +1,6 @@
 package io.github.iskortsevsv.video.telegram;
 
+import io.github.iskortsevsv.video.dto.VideoEdit;
 import static org.junit.jupiter.api.Assertions.*;
 
 
@@ -16,6 +17,21 @@ import java.nio.file.Path;
 /** Проверяет сохранение и восстановление состояния заданий Telegram. */
 class BotJournalTest {
     @TempDir Path directory;
+
+    @Test
+    void preservesEditOrderAndSkipsDeliveredCopiesAfterRestart() throws Exception {
+        var offset = directory.resolve("offset");
+        var update = new JsonMapper().readTree("{\"update_id\":100}");
+        var item = new BotJournal(offset).stage(update);
+        var requested = new BotJournal.Snapshot("hard", 3, 1.04, .94, true, "", false,
+                VideoEdit.parse("12-20,0-4.25"));
+        assertEquals(requested, item.snapshot(requested));
+        item.delivered(1);
+        var restored = new BotJournal(offset).stage(update);
+        assertEquals(requested, restored.snapshot(new BotJournal.Snapshot("basic", 1, 1.01, .98)));
+        assertEquals(1, restored.sent());
+        assertEquals(item.variantKey(), restored.variantKey());
+    }
 
     @Test
     void recoversLegacyJobWithoutChangingItsRenderParameters() throws Exception {

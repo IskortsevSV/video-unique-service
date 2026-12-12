@@ -176,6 +176,31 @@ class PackagedServiceTest(PackagedServiceCase):
 
 
 class MirrorVideoTest(PackagedServiceCase):
+    def test_timeline_selection_and_feedback_group(self):
+        bot = self.bot
+        chat = 44
+        source = bot.media["source.mp4"]
+        for caption in ("cut=0-18", "speed=1 cut=8-12,0-4"):
+            subprocess.run([FFMPEG, "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
+                            "testsrc2=s=160x96:r=25:d=12", "-c:v", "libx264", source],
+                           check=True, timeout=20)
+            bot.message(chat, caption=caption, document={
+                "file_id": source.name, "file_name": source.name, "file_size": source.stat().st_size})
+            if caption == "cut=0-18":
+                bot.wait_for("sendMessage", chat, "выходит за конец видео")
+                continue
+            result = bot.wait_for("sendVideo", chat)
+            self.assertIn("Монтаж, с · 8-12,0-4", result["caption"])
+            self.assertIn("по всей длине", result["caption"])
+            self.assertIn("Проверено кадров · 32", result["caption"])
+            self.assertLessEqual(len(result["caption"]), 1024)
+            output = self.state / "cut.mp4"
+            output.write_bytes(result["video"])
+            self.assertAlmostEqual(8, float(probe(output)["format"]["duration"]), delta=.1)
+            bot.wait_for("sendMessage", chat, "Все копии отправлены")
+            bot.message(chat, text="/feedback_stats")
+            bot.wait_for("sendMessage", chat, "video-v3 · монтаж")
+
     def test_horizontal_mirror_on_every_video_copy(self):
         chat = 50
         bot = self.bot

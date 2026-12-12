@@ -2,6 +2,7 @@ package io.github.iskortsevsv.video.telegram;
 
 import io.github.iskortsevsv.video.config.TelegramProperties;
 import io.github.iskortsevsv.video.dto.ProcessingOptions;
+import io.github.iskortsevsv.video.dto.VideoEdit;
 import io.github.iskortsevsv.video.exception.VideoException;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -211,12 +212,16 @@ public class TelegramHandler {
                 throw new IllegalArgumentException("Отправьте MP4/MOV или JPEG/PNG.");
             }
             String caption = message.path("caption").asText("");
-            var options = options(caption, profile.hard() && (!photo || caption.isBlank()));
+            var parsed = parseCaption(caption, profile.hard() && (!photo || caption.isBlank()));
+            if (photo && !parsed.edit().parts().isEmpty()) {
+                throw new IllegalArgumentException("Параметр cut доступен только для видео.");
+            }
+            var options = parsed.options();
             int copies = access.selected(profile, photo);
             var snapshot = BotJournal.snapshot(new BotJournal.Snapshot(
                     profile.mode(), copies, options.speed(), options.scale(), !photo && profile.mirrorVideo(),
                     period != null && period.plan() == CopyAccess.BASE && !high ? period.id() : "",
-                    access == CopyAccess.PRO));
+                    access == CopyAccess.PRO, parsed.edit()));
             long progress =
                     client.screen(
                             id,
@@ -288,6 +293,13 @@ public class TelegramHandler {
     }
 
     static ProcessingOptions options(String caption, boolean hard) {
+        return parseCaption(caption, hard).options();
+    }
+
+    record Caption(ProcessingOptions options, VideoEdit edit) {}
+
+    static Caption parseCaption(String caption, boolean hard) {
+        VideoEdit edit = VideoEdit.FULL;
         double speed = hard ? 1.04 : 1.01;
         double scale = hard ? .94 : .98;
         Set<String> seen = new HashSet<>();
@@ -295,10 +307,14 @@ public class TelegramHandler {
             for (String item : caption.strip().split("\\s+")) {
                 String[] pair = item.split("=", -1);
                 if (pair.length != 2
-                        || !Set.of("speed", "scale").contains(pair[0])
+                        || !Set.of("speed", "scale", "cut").contains(pair[0])
                         || !seen.add(pair[0])) {
                     throw new IllegalArgumentException(
-                            "Подпись должна иметь вид: speed=1.01 scale=0.98");
+                            "Пример подписи — speed=1.01 scale=0.98 cut=4-8,0-2.");
+                }
+                if (pair[0].equals("cut")) {
+                    edit = VideoEdit.parse(pair[1]);
+                    continue;
                 }
                 double value;
                 try {
@@ -315,7 +331,7 @@ public class TelegramHandler {
             }
         }
         try {
-            return new ProcessingOptions(speed, scale);
+            return new Caption(new ProcessingOptions(speed, scale), edit);
         } catch (VideoException ex) {
             throw new IllegalArgumentException(
                     "Допустимые параметры: speed от 0.5 до 2.0, scale от 0.5 до 1.0.");

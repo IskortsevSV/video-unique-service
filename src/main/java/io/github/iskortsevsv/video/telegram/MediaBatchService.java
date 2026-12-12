@@ -74,6 +74,9 @@ public class MediaBatchService {
                             Set<String> seen = new HashSet<>();
                             var info = !photo && BotJournal.sent() < profile.copies()
                                     ? videos.probe(input) : null;
+                            if (info != null && !profile.edit().parts().isEmpty()) {
+                                info = info.edited(profile.edit());
+                            }
                             String variantKey = photo ? null : BotJournal.variantKey();
                             String version = photo ? "photo-v1" : BotJournal.videoVersion();
                             boolean useV3 = version.equals("video-v3");
@@ -137,6 +140,8 @@ public class MediaBatchService {
                                                 + "</b>\nРежим: "
                                                 + (profile.hard() ? "🔥 Hard" : "Basic")
                                                 + (useV3 ? " · " + version : "")
+                                                + (profile.edit().parts().isEmpty() ? ""
+                                                        : "\nМонтаж, с · " + profile.edit().ranges())
                                                 + "\n\n▫️ SHA-256 до:\n<code>"
                                                 + before
                                                 + "</code>\n▫️ SHA-256 после:\n<code>"
@@ -157,7 +162,8 @@ public class MediaBatchService {
                                                 + " гарантируют уникальность для соцсетей.";
                                 String feedbackId = feedback.prepare(chat, reply, i + 1, photo,
                                         profile.mode(), version, useV3
-                                                ? new FeedbackStore.Export(variantKey, options, scale) : null);
+                                                ? new FeedbackStore.Export(variantKey, options, scale,
+                                                        !profile.edit().parts().isEmpty()) : null);
                                 sendWithRetry(chat, reply, output, caption, photo,
                                         TelegramFeedback.resultButton(feedbackId));
                                 BotJournal.delivered(i + 1);
@@ -248,10 +254,36 @@ public class MediaBatchService {
         if (result == null || result.original() == null) {
             return "\nСравнение недоступно.\n";
         }
-        return "\nСходство в начале ролика (до 6 с)\n"
+        String scope = switch (result.coverage()) {
+            case START -> "начало, длительность неизвестна";
+            case FULL -> "по всей длине, 4 кадра/с исходника";
+            case DISTRIBUTED -> "начало, середина и конец";
+        };
+        return "\nСходство · " + scope + "\n"
                 + "С исходником " + scores(result.original(), result.audio())
                 + (result.previous() == null ? "" : "С предыдущей копией " + scores(result.previous(), result.audio()))
-                + "Чем ближе к 1, тем сильнее сходство. Это не прогноз публикации.\n";
+                + "Чем ближе к 1, тем сильнее сходство. Это не прогноз публикации.\n"
+                + quality(result.quality());
+    }
+
+    private static String quality(VideoComparison.Quality quality) {
+        if (quality == null || quality.frames() < 3) {
+            return "Для проверки яркости мало кадров.\n";
+        }
+        var warnings = new java.util.ArrayList<String>();
+        if (quality.borders()) {
+            warnings.add("тёмные поля");
+        }
+        if (quality.shadows()) {
+            warnings.add("потерю деталей в тенях");
+        }
+        if (quality.highlights()) {
+            warnings.add("пересвет");
+        }
+        return "Проверено кадров · " + quality.frames() + "\n"
+                + (warnings.isEmpty() ? "Явных изменений полей и крайних яркостей не выявлено.\n"
+                        : "⚠️ Проверьте " + String.join(", ", warnings)
+                                + ". Первый участок около " + quality.firstWarningSecond() + " с.\n");
     }
 
     private static String scores(VideoComparison.Scores scores, boolean audio) {

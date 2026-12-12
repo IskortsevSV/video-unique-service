@@ -19,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import io.github.iskortsevsv.video.config.VideoProperties;
 import io.github.iskortsevsv.video.dto.ProcessingOptions;
+import io.github.iskortsevsv.video.dto.VideoEdit;
 import io.github.iskortsevsv.video.exception.VideoException;
 
 @EnabledIfEnvironmentVariable(named = "RUN_FFMPEG_TESTS", matches = "true")
@@ -145,6 +146,74 @@ class FfmpegIntegrationTest {
             assertNull(comparison.compare(workspace.file("missing.mp4"), 1, false).original());
             assertFalse(Files.exists(workspace.file("comparison.gray")));
             assertFalse(Files.exists(workspace.file("comparison.pcm")));
+        }
+    }
+
+    @Test
+    void joinsReorderedScenesWithMatchingSoundAndComparesCorrespondingSourceWindows() throws Exception {
+        try (var workspace = new TemporaryWorkspace(directory)) {
+            Path input = workspace.file("input.mp4");
+            // Сначала белая полоса слева и тишина, затем справа и тон.
+            runner.run(List.of(ffmpeg, "-y", "-f", "lavfi", "-i",
+                    "color=gray:s=160x96:r=25:d=8,drawbox=x=0:y=0:w=60:h=96:c=white:t=fill:enable='lt(t,4)',"
+                            + "drawbox=x=100:y=0:w=60:h=96:c=white:t=fill:enable='gte(t,4)'",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=8",
+                    "-af", "volume=0:enable='lt(t,4)'", "-c:v", "libx264", "-c:a", "aac",
+                    input.toString()), timeout);
+            var raw = processor.probe(input);
+            assertThrows(IllegalArgumentException.class, () -> raw.edited(VideoEdit.parse("1-9")));
+            var info = raw.edited(VideoEdit.parse("4.5-7.5,0-3"));
+            var analysis = processor.comparison(workspace, input, info);
+            Path output = workspace.file("montage.mp4");
+            processor.process(input, output, new ProcessingOptions(1.25, 1, true), false,
+                    p -> {}, info, "montage-0", true);
+            var actual = processor.probe(output);
+            assertEquals(4.8, actual.durationSeconds(), .10);
+            assertTrue(actual.audio());
+            var result = analysis.compare(output, 1.25, true);
+            assertTrue(result.original().frames() > .95);
+            assertTrue(result.original().volume() > .95);
+            assertFalse(result.quality().borders());
+            // Сравнение по исходнику могло бы скрыть перепутанный порядок. Проверяем сами кадры.
+            Path pixels = workspace.file("order.gray");
+            runner.run(List.of(ffmpeg, "-y", "-i", output.toString(), "-vf",
+                    "fps=1,scale=2:1:flags=area,format=gray", "-f", "rawvideo", pixels.toString()), timeout);
+            byte[] data = Files.readAllBytes(pixels);
+            assertTrue(Byte.toUnsignedInt(data[0]) > Byte.toUnsignedInt(data[1]) + 50);
+            assertTrue(Byte.toUnsignedInt(data[6]) < Byte.toUnsignedInt(data[7]) - 50);
+            Path silent = workspace.file("silent.mp4");
+            runner.run(List.of(ffmpeg, "-y", "-i", input.toString(), "-c:v", "copy", "-an",
+                    silent.toString()), timeout);
+            var muted = processor.probe(silent).edited(VideoEdit.parse("5-7,1-2"));
+            processor.process(silent, output, new ProcessingOptions(1, .94), true,
+                    p -> {}, muted, "silent-0", true);
+            assertFalse(processor.probe(output).audio());
+            assertEquals(3, processor.probe(output).durationSeconds(), .1);
+        }
+    }
+
+    @Test
+    void checksForNewBordersAndClippingInMiddleAndEnd() throws Exception {
+        try (var workspace = new TemporaryWorkspace(directory)) {
+            Path input = workspace.file("gray.mp4");
+            Path output = workspace.file("changed.mp4");
+            runner.run(List.of(ffmpeg, "-y", "-f", "lavfi", "-i", "color=gray:s=128x96:r=25:d=18",
+                    "-c:v", "libx264", input.toString()), timeout);
+            runner.run(List.of(ffmpeg, "-y", "-i", input.toString(), "-vf",
+                    "drawbox=color=black:t=8:enable='between(t,8,10)',"
+                            + "drawbox=color=white:t=fill:enable='gte(t,16)'", output.toString()), timeout);
+            var comparison = processor.comparison(workspace, input, processor.probe(input));
+            var unchanged = comparison.compare(input, 1, false);
+            assertFalse(unchanged.quality().borders());
+            assertFalse(unchanged.quality().highlights());
+            var result = comparison.compare(output, 1, false);
+            assertEquals(VideoComparison.Coverage.FULL, result.coverage());
+            assertEquals(72, result.quality().frames());
+            assertEquals(8, result.quality().firstWarningSecond());
+            assertTrue(result.quality().borders());
+            assertTrue(result.quality().shadows());
+            assertTrue(result.quality().highlights());
+            assertNull(result.original().frames());
         }
     }
 

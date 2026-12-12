@@ -58,6 +58,21 @@ class TelegramTests {
     }
 
     @Test
+    void cutKeepsOrderAndDefaultsAndAcceptsOnlyDisjointNumericRanges() {
+        var selection = TelegramHandler.parseCaption("cut=12-20,0.250-4.25 speed=1", true);
+        assertEquals("12-20,0.25-4.25", selection.edit().ranges());
+        assertEquals(12, selection.edit().duration(20));
+        assertEquals(new ProcessingOptions(1, .94), selection.options());
+        assertThrows(IllegalArgumentException.class, () -> selection.edit().duration(0));
+        for (String invalid : new String[]{"", "4", "2-1", "1-1", "0-0.999", "0-2,1-4",
+                "0-2,0-2", "0-3,", "0-1.0001", "NaN-3", "0-1;movie", "1-3 cut=3-5",
+                "0-1,1-2,2-3,3-4,4-5,5-6,6-7"}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> TelegramHandler.parseCaption("cut=" + invalid, false), invalid);
+        }
+    }
+
+    @Test
     void handlesVideoAndReturnsHashes() throws Exception {
         var client = mock(TelegramClient.class);
         var batches = mock(MediaBatchService.class);
