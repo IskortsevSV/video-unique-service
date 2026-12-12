@@ -87,6 +87,9 @@ public class MediaBatchService {
                             String variantKey = photo ? null : BotJournal.variantKey();
                             String version = photo ? "photo-v1" : BotJournal.videoVersion();
                             boolean useV3 = version.equals("video-v3");
+                            var item = BotJournal.current();
+                            var history = useV3 && creative == null && item != null && BotJournal.sent() < profile.copies()
+                                    ? item.history(chat, before) : null;
                             var comparison = useV3 && !preview && info != null
                                     ? videos.comparison(workspace, input, dubbed
                                             ? new VideoProcessor.VideoInfo(false, info.durationSeconds(), info.edit())
@@ -100,7 +103,12 @@ public class MediaBatchService {
                                     throw new java.io.IOException("Interrupted");
                                 }
                                 int index = i;
-                                var options = variant(base, i, profile.hard(), useV3);
+                                var defaults = variant(base, i, profile.hard(), useV3);
+                                var choice = history == null
+                                        ? new VideoHistory.Choice(defaults, variantKey == null ? null : variantKey + "-" + i)
+                                        : history.choose(i, defaults, profile.hard());
+                                var options = choice.options();
+                                String after = null;
                                 double scale = options.scale();
                                 var output =
                                         workspace.file(
@@ -123,6 +131,7 @@ public class MediaBatchService {
                                     videos.creative(input, output, info, overlay, percent ->
                                             progress.state(index, "Creative · " + percent + "%"));
                                     if (preview) {
+                                        client.checkOutputSize(output);
                                         sendWithRetry(chat, reply, output,
                                                 "🎞 Предпросмотр Creative · до 480 пикселей\n"
                                                         + "Проверьте сцены, титр и звук. Экспорт создаст один MP4 "
@@ -133,24 +142,13 @@ public class MediaBatchService {
                                         return;
                                     }
                                 } else {
-                                    scale = videos.process(
-                                            input,
-                                            output,
-                                            options,
-                                            profile.hard(),
-                                            percent ->
-                                                    progress.state(
-                                                            index,
-                                                            "Обработка ⚙️\n["
-                                                                    + "■".repeat(percent / 10)
-                                                                    + "□".repeat(10 - percent / 10)
-                                                                    + "] "
-                                                                    + percent
-                                                                    + "%"),
-                                            info,
-                                            variantKey == null ? null : variantKey + "-" + i, useV3);
+                                    var rendered = render(input, output, info, choice, profile.hard(), useV3,
+                                            index, progress, history, before);
+                                    scale = rendered.scale();
+                                    choice = rendered.choice();
+                                    after = rendered.hash();
                                 }
-                                String after = hashes.sha256(output);
+                                if (after == null) after = hashes.sha256(output);
                                 if (after.equals(before) || !seen.add(after)) {
                                     throw new IllegalArgumentException(
                                             "Не удалось получить разные копии этого файла."
@@ -165,6 +163,8 @@ public class MediaBatchService {
                                 String caption = photo
                                         ? photoCaption(i + 1, profile, before, after, options.scale())
                                         : videoCaption(i + 1, profile);
+                                client.checkOutputSize(output);
+                                if (history != null) history.reserve(i, choice, scale, after);
                                 String feedbackId = feedback.prepare(chat, reply, i + 1, photo,
                                         profile.mode(), version, useV3
                                                 ? new FeedbackStore.Export(variantKey, options, scale,
@@ -226,10 +226,30 @@ public class MediaBatchService {
         }
     }
 
+    private record Rendered(VideoHistory.Choice choice, double scale, String hash) {}
+
+    /** Дополнительное кодирование требуется только при точном совпадении готового файла. */
+    private Rendered render(Path input, Path output, VideoProcessor.VideoInfo info, VideoHistory.Choice choice,
+            boolean hard, boolean useV3, int index, BatchProgress progress, VideoHistory history, String before)
+            throws java.io.IOException {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            var candidate = attempt == 0 ? choice
+                    : new VideoHistory.Choice(choice.options(), choice.variantId() + "-retry-" + attempt);
+            double scale = videos.process(input, output, candidate.options(), hard,
+                    percent -> progress.state(index, "Обработка ⚙️\n[" + "■".repeat(percent / 10)
+                            + "□".repeat(10 - percent / 10) + "] " + percent + "%"),
+                    info, candidate.variantId(), useV3);
+            String hash = hashes.sha256(output);
+            if (history == null || (!hash.equals(before) && !history.duplicate(index, hash))) {
+                return new Rendered(candidate, scale, hash);
+            }
+        }
+        throw new IllegalArgumentException("Такая копия уже была. Попробуйте изменить настройки или монтаж.");
+    }
+
     private void sendWithRetry(
             long chat, long reply, java.nio.file.Path output, String caption, boolean photo, Object keyboard)
             throws java.io.IOException {
-        client.checkOutputSize(output);
         for (int attempt = 0; ; attempt++) {
             BotJournal.sending(true);
             try {

@@ -234,7 +234,8 @@ public class TelegramHandler {
             var snapshot = BotJournal.snapshot(new BotJournal.Snapshot(
                     profile.mode(), copies, options.speed(), options.scale(), !photo && profile.mirrorVideo(),
                     basePeriod,
-                    access == CopyAccess.PRO, parsed.edit()), useV3);
+                    access == CopyAccess.PRO, parsed.edit()), useV3,
+                    useV3 && !photo ? parsed.controls() : null);
             queue(id, message.path("message_id").asLong(), media.path("file_id").asText(), photo, snapshot);
         } catch (IllegalArgumentException ex) {
             client.message(id, "⚠️ Проверьте параметры. " + ex.getMessage());
@@ -312,7 +313,7 @@ public class TelegramHandler {
         return parseCaption(caption, hard).options();
     }
 
-    record Caption(ProcessingOptions options, VideoEdit edit) {}
+    record Caption(ProcessingOptions options, VideoEdit edit, VideoHistory.Controls controls) {}
 
     static Caption parseCaption(String caption, boolean hard) {
         return parseCaption(caption, hard, true);
@@ -355,7 +356,8 @@ public class TelegramHandler {
             }
         }
         try {
-            return new Caption(new ProcessingOptions(speed, scale), edit);
+            return new Caption(new ProcessingOptions(speed, scale), edit,
+                    VideoHistory.Controls.of(seen.contains("speed"), seen.contains("scale")));
         } catch (VideoException ex) {
             throw new IllegalArgumentException(
                     "Допустимые параметры: speed от 0.5 до 2.0, scale от 0.5 до 1.0.");

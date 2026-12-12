@@ -174,7 +174,8 @@ final class BotJournal {
         }
         boolean snapshot = data.containsKey("mode") || data.containsKey("copies")
                 || data.containsKey("speed") || data.containsKey("scale") || data.containsKey("variant-key")
-                || data.containsKey("mirrorVideo") || data.containsKey("video-version") || data.containsKey("cut");
+                || data.containsKey("mirrorVideo") || data.containsKey("video-version") || data.containsKey("cut")
+                || data.containsKey("repeat-controls");
         if (snapshot) {
             int copies = Integer.parseInt(data.getProperty("copies"));
             if (!Set.of("true", "false").contains(data.getProperty("mirrorVideo", "false"))) {
@@ -185,6 +186,12 @@ final class BotJournal {
                 throw new IllegalArgumentException("Invalid job settings");
             }
             var creative = CreativePlan.read(data);
+            if (data.containsKey("repeat-controls")) {
+                if (creative != null || !"video-v3".equals(data.getProperty("video-version"))) {
+                    throw new IllegalArgumentException("Invalid repeat policy");
+                }
+                VideoHistory.Controls.valueOf(data.getProperty("repeat-controls"));
+            }
             if (creative != null && (copies != 1 || !"video-v3".equals(data.getProperty("video-version"))
                     || !"1.0".equals(data.getProperty("speed")) || !"1.0".equals(data.getProperty("scale"))
                     || !"false".equals(data.getProperty("mirrorVideo"))
@@ -299,6 +306,11 @@ final class BotJournal {
         }
 
         synchronized Snapshot snapshot(Snapshot requested, boolean pilot) throws IOException {
+            return snapshot(requested, pilot, null);
+        }
+
+        synchronized Snapshot snapshot(Snapshot requested, boolean pilot, VideoHistory.Controls controls)
+                throws IOException {
             if (!data.containsKey("mode")) {
                 if (!pilot && (requested.creative() != null || !requested.edit().parts().isEmpty())) {
                     throw new IllegalArgumentException("Монтаж доступен только участникам пилота.");
@@ -313,6 +325,9 @@ final class BotJournal {
                 data.setProperty("variant-key", UUID.randomUUID().toString());
                 if (pilot) {
                     data.setProperty("video-version", "video-v3");
+                    if (controls != null && requested.creative() == null) {
+                        data.setProperty("repeat-controls", controls.name());
+                    }
                 }
                 if (requested.creative() != null) {
                     requested.creative().save(data);
@@ -346,6 +361,13 @@ final class BotJournal {
 
         synchronized String variantKey() {
             return data.getProperty("variant-key");
+        }
+
+        /** Старые задания и Creative не получают новую стратегию при восстановлении. */
+        synchronized VideoHistory history(long chat, String sourceHash) throws IOException {
+            String controls = data.getProperty("repeat-controls");
+            return controls == null ? null : new VideoHistory(owner.directory.resolveSibling("video-history"),
+                    chat, sourceHash, variantKey(), VideoHistory.Controls.valueOf(controls));
         }
 
         synchronized String videoVersion() {
@@ -400,11 +422,11 @@ final class BotJournal {
     }
 
     static Snapshot snapshot(Snapshot requested) throws IOException {
-        return snapshot(requested, true);
+        return snapshot(requested, true, null);
     }
 
-    static Snapshot snapshot(Snapshot requested, boolean pilot) throws IOException {
-        return current() == null ? requested : current().snapshot(requested, pilot);
+    static Snapshot snapshot(Snapshot requested, boolean pilot, VideoHistory.Controls controls) throws IOException {
+        return current() == null ? requested : current().snapshot(requested, pilot, controls);
     }
 
     static void sending(boolean value) throws IOException {
