@@ -36,6 +36,11 @@ class TelegramTests {
     @Test
     void parsesDefaultsAndOverridesAndRejectsBadCaptions() {
         assertEquals(new ProcessingOptions(1.01, .98), TelegramHandler.options(""));
+        assertEquals(new ProcessingOptions(1.04, .94), TelegramHandler.options("", true));
+        assertEquals(new ProcessingOptions(1.2, .94), TelegramHandler.options("speed=1.2", true));
+        assertEquals(new ProcessingOptions(1.04, .85), TelegramHandler.options("scale=.85", true));
+        assertEquals(new ProcessingOptions(1.1, .9), TelegramHandler.options("speed=1.1 scale=.9", true));
+        assertThrows(IllegalArgumentException.class, () -> TelegramHandler.options("speed=2.1", true));
         assertEquals(
                 new ProcessingOptions(1.2, .9), TelegramHandler.options("scale=0.9 speed=1.2"));
         for (String caption :
@@ -49,6 +54,21 @@ class TelegramTests {
                     "speed=1 speed=2"
                 }) {
             assertThrows(IllegalArgumentException.class, () -> TelegramHandler.options(caption));
+        }
+    }
+
+    @Test
+    void cutKeepsOrderAndDefaultsAndAcceptsOnlyDisjointNumericRanges() {
+        var selection = TelegramHandler.parseCaption("cut=12-20,0.250-4.25 speed=1", true);
+        assertEquals("12-20,0.25-4.25", selection.edit().ranges());
+        assertEquals(12, selection.edit().duration(20));
+        assertEquals(new ProcessingOptions(1, .94), selection.options());
+        assertThrows(IllegalArgumentException.class, () -> selection.edit().duration(0));
+        for (String invalid : new String[]{"", "4", "2-1", "1-1", "0-0.999", "0-2,1-4",
+                "0-2,0-2", "0-3,", "0-1.0001", "NaN-3", "0-1;movie", "1-3 cut=3-5",
+                "0-1,1-2,2-3,3-4,4-5,5-6,6-7"}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> TelegramHandler.parseCaption("cut=" + invalid, false), invalid);
         }
     }
 

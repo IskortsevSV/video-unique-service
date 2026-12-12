@@ -59,7 +59,8 @@ class PaidAccessTest {
         var client = mock(TelegramClient.class);
         var users = new BotUserStore(config);
         var handler = new TelegramHandler(client, config, users, mock(BotJobs.class),
-                mock(MediaBatchService.class), mock(TelegramFeedback.class), mock(TelegramMaterials.class), at(0));
+                mock(MediaBatchService.class), mock(TelegramFeedback.class), mock(TelegramMaterials.class), at(0),
+                new CreativeEditor(client, config));
         var json = new tools.jackson.databind.json.JsonMapper();
         String update = """
                 {"update_id":15,"message":{"message_id":1,"from":{"id":8},"chat":{"type":"private","id":8},

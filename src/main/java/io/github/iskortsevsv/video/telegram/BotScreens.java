@@ -15,14 +15,18 @@ public final class BotScreens {
 
     /** Создаёт кнопки главного меню. */
     public static Object homeKeys() {
-        return Map.of(
-                "inline_keyboard",
-                List.of(
-                        List.of(button("🎬 Обработать файл", "upload")),
-                        List.of(
-                                button("⚙️ Настройки", "settings"),
-                                button("💎 Подписка", "subscription")),
-                        List.of(button("📖 Как это работает", "help"))));
+        return homeKeys(false);
+    }
+
+    static Object homeKeys(boolean creative) {
+        var rows = new ArrayList<List<Map<String, String>>>();
+        rows.add(List.of(button("🎬 Обработать файл", "upload")));
+        if (creative) {
+            rows.add(List.of(button("🎞 Creative · монтаж", "creative")));
+        }
+        rows.add(List.of(button("⚙️ Настройки", "settings"), button("💎 Подписка", "subscription")));
+        rows.add(List.of(button("📖 Как это работает", "help")));
+        return Map.of("inline_keyboard", rows);
     }
 
     static Object backKeys() {
@@ -98,14 +102,20 @@ public final class BotScreens {
                 + "Доступ по покупке активируется по ссылке из письма.";
     }
 
-    static String help(int maxInputMb) {
+    static String help(int maxInputMb, boolean pilot) {
         return "📖 <b>Как это работает</b>\n\n1. Выбери режим и число копий для фото и видео в /settings.\n"
                 + "2. Отправь MP4/MOV или фото JPEG/PNG до " + maxInputMb + " МБ.\n"
                 + "3. Следи за прогрессом и получай результаты.\n\n"
                 + "Фото — до 20 мегапикселей; результат JPEG-файлом. Видео — MP4 с плеером. "
                 + "Для точного исходного хеша отправляй медиа как файл.\n\n"
                 + "Подпись необязательна: <code>speed=1.01 scale=0.98</code>. "
-                + "Она задаёт параметры первой копии; следующие немного отличаются. Для фото speed не применяется.\n\n"
+                + (pilot ? "Для видео можно задать только скорость или масштаб. Остальные параметры берутся из режима. "
+                + "Для фото speed не применяется.\n\n"
+                + "Для монтажа укажи фрагменты в секундах, например <code>cut=12-20,0-4</code>. "
+                + "Бот соединит их в этом порядке. До шести фрагментов без пересечений, каждый от секунды.\n\n"
+                + "Бот сравнивает фрагменты видео с оригиналом и предыдущей копией. "
+                + "Оценка кадров и громкости не предсказывает решение площадки. Авторский монтаж — /creative.\n\n"
+                : "Она задаёт параметры первой копии. Для фото speed не применяется.\n\n")
                 + "Чёрные поля — результат уменьшения изображения. SHA-256 не гарантирует уникальность для платформ.\n"
                 + "Оплата отключена. /id — ID чата.";
     }

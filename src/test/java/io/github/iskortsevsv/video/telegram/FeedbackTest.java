@@ -1,6 +1,7 @@
 package io.github.iskortsevsv.video.telegram;
 
 import io.github.iskortsevsv.video.config.TelegramProperties;
+import io.github.iskortsevsv.video.dto.ProcessingOptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.json.JsonMapper;
@@ -45,6 +46,34 @@ class FeedbackTest {
         assertTrue(stats.contains("Проверено 3, без предупреждения 1, повторов 1/2, других ошибок 1"));
         assertTrue(stats.contains("Видео · hard · video-v2 · Пробный Reels"));
         assertTrue(restarted.stats(Instant.now().plus(31, ChronoUnit.DAYS)).isEmpty());
+    }
+
+    @Test
+    void distinguishesWarningsFromUploadFailuresAndGroupsRepeatedVotesBySeries() throws Exception {
+        var store = new FeedbackStore(config());
+        var client = mock(TelegramClient.class);
+        var feedback = new TelegramFeedback(client, config(), store);
+        var message = new JsonMapper().readTree("{\"from\":{\"is_bot\":true},\"message_id\":42}");
+        var export = new FeedbackStore.Export("job-a", new ProcessingOptions(1.04, .94, true), 1.029, true);
+        var outcomes = new String[] {"ok", "dup", "dup", "limited", "low", "upload"};
+        for (int i = 0; i < outcomes.length; i++) {
+            String id = store.prepare(42, 7, i + 1, false, "hard", "video-v3", export);
+            feedback.handle(42, message, "fb:" + id + ":" + outcomes[i] + ":trial:yes");
+            feedback.handle(42, message, "fb:" + id + ":" + outcomes[i] + ":trial:yes");
+        }
+        var restarted = new FeedbackStore(config());
+        String id = restarted.prepare(42, 7, 1, false, "hard", "video-v3");
+        var row = restarted.owned(id, 42);
+        assertEquals("true", row.getProperty("mirror"));
+        assertEquals("1.04", row.getProperty("speed"));
+        assertEquals("1.029", row.getProperty("effectiveScale"));
+        String stats = String.join("\n", restarted.stats(Instant.now()));
+        assertTrue(stats.contains("ответили 6/6"));
+        assertTrue(stats.contains("video-v3 · монтаж · Пробный Reels"));
+        assertTrue(stats.contains("Ранее публиковали · повторов 2/3"));
+        assertTrue(stats.contains("Серий 1, с повтором 1. Чатов с повтором 1"));
+        assertTrue(stats.contains("Сбоев загрузки 1, ограничений показов 1, мало просмотров 1"));
+        assertFalse(stats.contains("job-a"));
     }
 
     @Test

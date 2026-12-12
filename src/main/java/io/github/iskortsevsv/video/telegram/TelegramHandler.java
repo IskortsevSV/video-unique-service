@@ -2,6 +2,7 @@ package io.github.iskortsevsv.video.telegram;
 
 import io.github.iskortsevsv.video.config.TelegramProperties;
 import io.github.iskortsevsv.video.dto.ProcessingOptions;
+import io.github.iskortsevsv.video.dto.VideoEdit;
 import io.github.iskortsevsv.video.exception.VideoException;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -27,6 +28,7 @@ public class TelegramHandler {
     private final TelegramFeedback feedback;
     private final TelegramMaterials materials;
     private final PaidAccess paid;
+    private final CreativeEditor creative;
 
     public TelegramHandler(
             TelegramClient client,
@@ -35,7 +37,8 @@ public class TelegramHandler {
             BotJobs jobs,
             MediaBatchService batches,
             TelegramFeedback feedback,
-            TelegramMaterials materials, PaidAccess paid) {
+            TelegramMaterials materials, PaidAccess paid, CreativeEditor creative) {
+        this.creative = creative;
         this.paid = paid;
         this.client = client;
         this.config = config;
@@ -107,7 +110,13 @@ public class TelegramHandler {
             boolean high = config.highChatIds().contains(id);
             var access = period == null ? (high ? CopyAccess.HIGH : CopyAccess.BASIC)
                     : period.plan() == CopyAccess.BASE && high ? CopyAccess.BASE_HIGH : period.plan();
+            String basePeriod = period != null && period.plan() == CopyAccess.BASE && !high ? period.id() : "";
+            if (creative.handle(id, message, action, callback, basePeriod, access == CopyAccess.PRO,
+                    snapshot -> queue(id, snapshot.creative().source(), snapshot.creative().file(), false, snapshot))) {
+                return;
+            }
             boolean basicOnly = access == CopyAccess.BASE;
+            boolean pilot = creative.enabled(id);
             if (basicOnly && profile.hard()) {
                 profile = new BotUserStore.Profile("basic", profile.videoCopies(), profile.photoCopies(),
                         profile.mirrorVideo(), profile.originals(), profile.results(), profile.month());
@@ -171,7 +180,8 @@ public class TelegramHandler {
                     return;
                 }
                 case "/help", "help", "upload" -> {
-                    show(id, callback, message, BotScreens.help(access == CopyAccess.PRO && config.localApiFiles() != null ? 500 : config.maxInputMb()), BotScreens.backKeys());
+                    int limit = access == CopyAccess.PRO && config.localApiFiles() != null ? 500 : config.maxInputMb();
+                    show(id, callback, message, BotScreens.help(limit, pilot), BotScreens.backKeys());
                     return;
                 }
                 case "/start", "/menu", "home" -> {
@@ -180,7 +190,7 @@ public class TelegramHandler {
                             callback,
                             message,
                             BotScreens.home(chat.path("first_name").asText("друг")),
-                            BotScreens.homeKeys());
+                            BotScreens.homeKeys(creative.enabled(id)));
                     return;
                 }
                 default -> {
@@ -198,7 +208,7 @@ public class TelegramHandler {
                                     ? message.path("video")
                                     : message.path("document");
             if (media == null || !media.has("file_id")) {
-                client.screen(id, BotScreens.help(config.maxInputMb()), BotScreens.homeKeys());
+                client.screen(id, BotScreens.help(config.maxInputMb(), pilot), BotScreens.homeKeys(pilot));
                 return;
             }
             config.checkInputSize(media.path("file_size").asLong(0), access == CopyAccess.PRO);
@@ -211,64 +221,72 @@ public class TelegramHandler {
                 throw new IllegalArgumentException("Отправьте MP4/MOV или JPEG/PNG.");
             }
             String caption = message.path("caption").asText("");
-            var options =
-                    caption.isBlank() && profile.hard()
-                            ? new ProcessingOptions(1.04, .94)
-                            : options(caption);
+            // При восстановлении сохраняем версию, которую задание получило при первом приёме.
+            var item = BotJournal.current();
+            boolean useV3 = item != null && item.savedSnapshot() != null
+                    ? item.videoVersion().equals("video-v3") : pilot;
+            var parsed = parseCaption(caption, profile.hard() && ((!photo && useV3) || caption.isBlank()), useV3);
+            if (photo && !parsed.edit().parts().isEmpty()) {
+                throw new IllegalArgumentException("Параметр cut доступен только для видео.");
+            }
+            var options = parsed.options();
             int copies = access.selected(profile, photo);
             var snapshot = BotJournal.snapshot(new BotJournal.Snapshot(
                     profile.mode(), copies, options.speed(), options.scale(), !photo && profile.mirrorVideo(),
-                    period != null && period.plan() == CopyAccess.BASE && !high ? period.id() : "",
-                    access == CopyAccess.PRO));
-            long progress =
-                    client.screen(
-                            id,
-                            "⏳ <b>Файл принят</b>\nКопий: "
-                                    + snapshot.copies()
-                                    + " · Режим: "
-                                    + (snapshot.hard() ? "Hard" : "Basic")
-                                    + "\nОжидает обработки…",
-                            Map.of("inline_keyboard", List.of()));
-            boolean isPhoto = photo;
-            String fileId = media.path("file_id").asText();
-            Runnable process = () -> {
-                try {
-                    if (!snapshot.basePeriod().isEmpty()
-                            && !paid.admit(snapshot.basePeriod(), message.path("message_id").asLong())) {
-                        client.edit(id, progress, "Все 50 исходников этого периода Base использованы.",
-                                BotScreens.backKeys());
-                        return;
-                    }
-                } catch (java.io.IOException ex) {
-                    throw new java.io.UncheckedIOException(ex);
-                }
-                long source = message.path("message_id").asLong();
-                try {
-                    batches.run(id, source, progress, fileId, isPhoto, snapshot);
-                } finally {
-                    if (!snapshot.basePeriod().isEmpty() && BotJournal.current() != null
-                            && BotJournal.sent() == 0 && !BotJournal.uncertain()) {
-                        try {
-                            paid.release(snapshot.basePeriod(), source);
-                        } catch (java.io.IOException ex) {
-                            throw new java.io.UncheckedIOException(ex);
-                        }
-                    }
-                }
-            };
-            if (!(snapshot.pro() ? jobs.submitPro(id, process) : jobs.submit(id, process))) {
-                client.edit(
-                        id,
-                        progress,
-                        "⏳ У вас уже есть задание или очередь заполнена. Дождитесь результата и"
-                            + " отправьте файл снова.",
-                        BotScreens.homeKeys());
-            }
+                    basePeriod,
+                    access == CopyAccess.PRO, parsed.edit()), useV3);
+            queue(id, message.path("message_id").asLong(), media.path("file_id").asText(), photo, snapshot);
         } catch (IllegalArgumentException ex) {
             client.message(id, "⚠️ Проверьте параметры. " + ex.getMessage());
         } catch (java.io.IOException ex) {
             throw new java.io.UncheckedIOException("Cannot persist Telegram state", ex);
         }
+    }
+
+    private boolean queue(long id, long source, String fileId, boolean isPhoto, BotJournal.Snapshot snapshot) {
+        long progress =
+                client.screen(
+                        id,
+                        "⏳ <b>Файл принят</b>\nКопий: "
+                                + snapshot.copies()
+                                + " · Режим: "
+                                + (snapshot.creative() != null ? "Creative" : snapshot.hard() ? "Hard" : "Basic")
+                                + "\nОжидает обработки…",
+                        Map.of("inline_keyboard", List.of()));
+        Runnable process = () -> {
+            try {
+                if (!snapshot.basePeriod().isEmpty()
+                        && !paid.admit(snapshot.basePeriod(), source)) {
+                    client.edit(id, progress, "Все 50 исходников этого периода Base использованы.",
+                            BotScreens.backKeys());
+                    return;
+                }
+            } catch (java.io.IOException ex) {
+                throw new java.io.UncheckedIOException(ex);
+            }
+            try {
+                batches.run(id, source, progress, fileId, isPhoto, snapshot);
+            } finally {
+                if (!snapshot.basePeriod().isEmpty() && BotJournal.current() != null
+                        && BotJournal.sent() == 0 && !BotJournal.uncertain()) {
+                    try {
+                        paid.release(snapshot.basePeriod(), source);
+                    } catch (java.io.IOException ex) {
+                        throw new java.io.UncheckedIOException(ex);
+                    }
+                }
+            }
+        };
+        if (!(snapshot.pro() ? jobs.submitPro(id, process) : jobs.submit(id, process))) {
+            client.edit(
+                    id,
+                    progress,
+                    "⏳ У вас уже есть задание или очередь заполнена. Дождитесь результата и"
+                        + " отправьте файл снова.",
+                    BotScreens.homeKeys());
+            return false;
+        }
+        return true;
     }
 
     private void show(long chat, boolean callback, JsonNode message, String text, Object keyboard) {
@@ -287,16 +305,40 @@ public class TelegramHandler {
     }
 
     static ProcessingOptions options(String caption) {
-        double speed = 1.01, scale = .98;
+        return options(caption, false);
+    }
+
+    static ProcessingOptions options(String caption, boolean hard) {
+        return parseCaption(caption, hard).options();
+    }
+
+    record Caption(ProcessingOptions options, VideoEdit edit) {}
+
+    static Caption parseCaption(String caption, boolean hard) {
+        return parseCaption(caption, hard, true);
+    }
+
+    private static Caption parseCaption(String caption, boolean hard, boolean pilot) {
+        VideoEdit edit = VideoEdit.FULL;
+        double speed = hard ? 1.04 : 1.01;
+        double scale = hard ? .94 : .98;
         Set<String> seen = new HashSet<>();
         if (!caption.isBlank()) {
             for (String item : caption.strip().split("\\s+")) {
                 String[] pair = item.split("=", -1);
                 if (pair.length != 2
-                        || !Set.of("speed", "scale").contains(pair[0])
+                        || !Set.of("speed", "scale", "cut").contains(pair[0])
                         || !seen.add(pair[0])) {
                     throw new IllegalArgumentException(
-                            "Подпись должна иметь вид: speed=1.01 scale=0.98");
+                            pilot ? "Пример подписи — speed=1.01 scale=0.98 cut=4-8,0-2."
+                                    : "Пример подписи — speed=1.01 scale=0.98.");
+                }
+                if (pair[0].equals("cut")) {
+                    if (!pilot) {
+                        throw new IllegalArgumentException("Монтаж доступен только участникам пилота.");
+                    }
+                    edit = VideoEdit.parse(pair[1]);
+                    continue;
                 }
                 double value;
                 try {
@@ -313,7 +355,7 @@ public class TelegramHandler {
             }
         }
         try {
-            return new ProcessingOptions(speed, scale);
+            return new Caption(new ProcessingOptions(speed, scale), edit);
         } catch (VideoException ex) {
             throw new IllegalArgumentException(
                     "Допустимые параметры: speed от 0.5 до 2.0, scale от 0.5 до 1.0.");

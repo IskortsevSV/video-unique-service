@@ -54,7 +54,8 @@ class PackagedServiceCase(unittest.TestCase):
         media.mkdir()
         tmp = cls.state / "tmp"
         tmp.mkdir()
-        cls.bot = LocalBotApi({name: media / name for name in ("copy.mp4", "source.mp4", "photo.png")}, tmp)
+        cls.bot = LocalBotApi({name: media / name for name in ("copy.mp4", "source.mp4", "photo.png",
+                                                               "voice.ogg")}, tmp)
         cls.addClassCleanup(cls.bot.server_close)
         thread = threading.Thread(target=cls.bot.serve_forever, daemon=True)
         thread.start()
@@ -71,6 +72,7 @@ class PackagedServiceCase(unittest.TestCase):
                 f"--telegram.local-api-port={cls.bot.server_port}", "--telegram.feedback-admin-ids=42,44",
                 "--telegram.reference-enabled=true", "--telegram.feedback-uploads-enabled=false",
                 "--telegram.high-chat-ids=50",
+                "--telegram.creative-chat-ids=44,50",
             ], cwd=cls.state, stdout=output, stderr=subprocess.STDOUT)
         cls.addClassCleanup(stop_app, app)
         # Tomcat reports the port after binding it. No reserve/release race between test runs.
@@ -175,7 +177,128 @@ class PackagedServiceTest(PackagedServiceCase):
         bot.wait_for("sendMessage", 43, "Команда доступна администратору")
 
 
+class CreativePilotTest(PackagedServiceCase):
+    def test_creative_preview_edit_confirm_and_single_export(self):
+        bot = self.bot
+        chat = 44
+        bot.message(43, text="/creative")
+        bot.wait_for("sendMessage", 43, "участникам пилота")
+        bot.message(chat, text="/start")
+        bot.click(bot.wait_for("sendMessage", chat, "студия копий"), "Creative")
+        prompt = bot.wait_for("sendMessage", chat, "Отправьте свой MP4")
+        source = bot.media["source.mp4"]
+        speech = bot.media["voice.ogg"]
+        subprocess.run([FFMPEG, "-y", "-v", "error", "-f", "lavfi", "-i",
+                        "testsrc2=s=360x640:r=25:d=7", "-c:v", "libx264", source], check=True, timeout=20)
+        subprocess.run([FFMPEG, "-y", "-v", "error", "-f", "lavfi", "-i",
+                        "sine=frequency=900:duration=2", "-c:a", "libopus", speech], check=True, timeout=20)
+        original, narration = source.read_bytes(), speech.read_bytes()
+        bot.attach(prompt, source.name)
+        first = bot.wait_for("sendMessage", chat, "весь ролик")
+        bot.click(first, "Выбрать сцены")
+
+        def reply(prompt, **fields):
+            bot.message(chat, reply_to_message={"from": {"is_bot": True},
+                        "message_id": prompt["message_id"], "text": prompt["text"]}, **fields)
+
+        reply(bot.wait_for("sendMessage", chat, "Укажите сцены"), text="0-3,4-7")
+        bot.click(bot.wait_for("sendMessage", chat, "0-3,4-7"), "Обратить порядок")
+        bot.click(bot.wait_for("sendMessage", chat, "4-7,0-3"), "Титр")
+        reply(bot.wait_for("sendMessage", chat, "текстом заголовка"), text="Урок <1> & свет")
+        bot.click(bot.wait_for("sendMessage", chat, "Урок &lt;1&gt; &amp; свет"), "Озвучка")
+        reply(bot.wait_for("sendMessage", chat, "голосовое сообщение"),
+              voice={"file_id": speech.name, "file_size": len(narration)})
+        draft = bot.wait_for("sendMessage", chat, "голос и тихий фон")
+        bot.click(first, "Предпросмотр")
+        bot.wait_for("sendMessage", chat, "Черновик изменён")
+        bot.click(draft, "Предпросмотр")
+        preview = bot.wait_for("sendVideo", chat)
+        self.assertIn("Предпросмотр Creative", preview["caption"])
+        file = self.state / "creative.mp4"
+        file.write_bytes(preview["video"])
+        self.assertEqual(480, probe(file)["streams"][0]["height"])
+        bot.wait_for("editMessageText", chat, "Предпросмотр готов")
+        bot.message(chat, text="/feedback_stats")
+        bot.wait_for("sendMessage", chat, "Выданных копий пока нет")
+        bot.click(preview, "Изменить")
+        edit = bot.wait_for("sendMessage", chat, "голос и тихий фон")
+        bot.click(preview, "Получить MP4")
+        bot.wait_for("sendMessage", chat, "Черновик изменён")
+        bot.click(edit, "Только голос")
+        # Local Bot API getFile re-fetches a consumed file by its stable Telegram file_id.
+        source.write_bytes(original)
+        speech.write_bytes(narration)
+        bot.click(bot.wait_for("sendMessage", chat, "только голос"), "Предпросмотр")
+        ready = bot.wait_for("sendVideo", chat)
+        bot.wait_for("editMessageText", chat, "Предпросмотр готов")
+        source.write_bytes(original)
+        speech.write_bytes(narration)
+        bot.click(ready, "Получить MP4")
+        final = bot.wait_for("sendVideo", chat)
+        self.assertIn("Creative", final["caption"])
+        self.assertIn("авторская озвучка", final["caption"])
+        file.write_bytes(final["video"])
+        info = probe(file)
+        self.assertEqual(640, info["streams"][0]["height"])
+        self.assertTrue(any(stream["codec_name"] == "aac" for stream in info["streams"]))
+        self.assertAlmostEqual(6, float(info["format"]["duration"]), delta=.1)
+        self.assertIn("1 исходников и 1 копий", bot.wait_for("sendMessage", chat, "Все копии отправлены")["text"])
+        bot.click(ready, "Получить MP4")
+        bot.wait_for("sendMessage", chat, "Черновик изменён")
+        bot.message(chat, text="/feedback_stats")
+        report = bot.wait_for("sendMessage", chat, "creative · video-v3 · монтаж")
+        self.assertIn("Выдано 1,", report["text"])
+
+
 class MirrorVideoTest(PackagedServiceCase):
+    def test_outside_pilot_keeps_video_v2_even_for_feedback_admin(self):
+        bot = self.bot
+        chat = 42
+        bot.message(chat, text="/start")
+        home = bot.wait_for("sendMessage", chat, "студия копий")
+        self.assertNotIn("Creative", str(home["reply_markup"]))
+        bot.message(chat, text="/help")
+        self.assertNotIn("cut=", bot.wait_for("sendMessage", chat, "Как это работает")["text"])
+        source = bot.media["source.mp4"]
+        subprocess.run([FFMPEG, "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
+                        "testsrc2=s=160x96:r=25:d=2", "-c:v", "libx264", source],
+                       check=True, timeout=20)
+        document = {"file_id": source.name, "file_name": source.name, "file_size": source.stat().st_size}
+        bot.message(chat, caption="cut=0-1", document=document)
+        bot.wait_for("sendMessage", chat, "только участникам пилота")
+        bot.message(chat, document=document)
+        result = bot.wait_for("sendVideo", chat)
+        self.assertNotIn("video-v3", result["caption"])
+        self.assertNotIn("Проверено кадров", result["caption"])
+        bot.wait_for("sendMessage", chat, "Все копии отправлены")
+        bot.message(chat, text="/feedback_stats")
+        bot.wait_for("sendMessage", chat, "video-v2")
+
+    def test_timeline_selection_and_feedback_group(self):
+        bot = self.bot
+        chat = 44
+        source = bot.media["source.mp4"]
+        for caption in ("cut=0-18", "speed=1 cut=8-12,0-4"):
+            subprocess.run([FFMPEG, "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
+                            "testsrc2=s=160x96:r=25:d=12", "-c:v", "libx264", source],
+                           check=True, timeout=20)
+            bot.message(chat, caption=caption, document={
+                "file_id": source.name, "file_name": source.name, "file_size": source.stat().st_size})
+            if caption == "cut=0-18":
+                bot.wait_for("sendMessage", chat, "выходит за конец видео")
+                continue
+            result = bot.wait_for("sendVideo", chat)
+            self.assertIn("Монтаж, с · 8-12,0-4", result["caption"])
+            self.assertIn("по всей длине", result["caption"])
+            self.assertIn("Проверено кадров · 32", result["caption"])
+            self.assertLessEqual(len(result["caption"]), 1024)
+            output = self.state / "cut.mp4"
+            output.write_bytes(result["video"])
+            self.assertAlmostEqual(8, float(probe(output)["format"]["duration"]), delta=.1)
+            bot.wait_for("sendMessage", chat, "Все копии отправлены")
+            bot.message(chat, text="/feedback_stats")
+            bot.wait_for("sendMessage", chat, "video-v3 · монтаж")
+
     def test_horizontal_mirror_on_every_video_copy(self):
         chat = 50
         bot = self.bot
@@ -208,6 +331,11 @@ class MirrorVideoTest(PackagedServiceCase):
                 for index in range(1, 4):
                     copy = bot.wait_for("sendVideo", chat)
                     self.assertIn(f"копия {index}/3", copy["caption"])
+                    self.assertIn("video-v3", copy["caption"])
+                    self.assertIn("С исходником · кадры", copy["caption"])
+                    self.assertEqual(index > 1, "С предыдущей копией" in copy["caption"])
+                    self.assertIn("динамика громкости" if audio else "без звука", copy["caption"])
+                    self.assertLessEqual(len(copy["caption"]), 1024)
                     output = self.state / "check.mp4"
                     output.write_bytes(copy["video"])
                     info = probe(output)
@@ -221,6 +349,22 @@ class MirrorVideoTest(PackagedServiceCase):
                     self.assertGreater(right - left if mirror else left - right, 50)
                     self.assertLess(max(frame[:2]), 25)
                 bot.wait_for("sendMessage", chat, "Все копии отправлены")
+
+        # Hard is still active. A partial override must keep the other Hard default.
+        for caption, speed, scale in [("scale=0.94", "1.04", 0.94), ("speed=1.2", "1.2", 0.94)]:
+            # The local Bot API file is consumed by the previous job.
+            subprocess.run([FFMPEG, "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
+                            "testsrc2=s=180x320:r=25:d=2", "-c:v", "libx264", source],
+                           check=True, timeout=20)
+            bot.message(chat, caption=caption, document={
+                "file_id": source.name, "file_name": source.name, "file_size": source.stat().st_size})
+            for index in range(3):
+                result = bot.wait_for("sendVideo", chat)
+                if index == 0:
+                    self.assertIn(f"Скорость: {speed}x", result["caption"])
+                zoom = float(result["caption"].split("Масштаб: ")[1].split("x")[0])
+                self.assertTrue(scale * 1.08 <= zoom <= scale * 1.14, zoom)
+            bot.wait_for("sendMessage", chat, "Все копии отправлены")
 
 
 if __name__ == "__main__":
