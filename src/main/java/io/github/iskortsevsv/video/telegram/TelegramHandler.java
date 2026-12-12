@@ -116,6 +116,7 @@ public class TelegramHandler {
                 return;
             }
             boolean basicOnly = access == CopyAccess.BASE;
+            boolean pilot = creative.enabled(id);
             if (basicOnly && profile.hard()) {
                 profile = new BotUserStore.Profile("basic", profile.videoCopies(), profile.photoCopies(),
                         profile.mirrorVideo(), profile.originals(), profile.results(), profile.month());
@@ -179,7 +180,8 @@ public class TelegramHandler {
                     return;
                 }
                 case "/help", "help", "upload" -> {
-                    show(id, callback, message, BotScreens.help(access == CopyAccess.PRO && config.localApiFiles() != null ? 500 : config.maxInputMb()), BotScreens.backKeys());
+                    int limit = access == CopyAccess.PRO && config.localApiFiles() != null ? 500 : config.maxInputMb();
+                    show(id, callback, message, BotScreens.help(limit, pilot), BotScreens.backKeys());
                     return;
                 }
                 case "/start", "/menu", "home" -> {
@@ -206,7 +208,7 @@ public class TelegramHandler {
                                     ? message.path("video")
                                     : message.path("document");
             if (media == null || !media.has("file_id")) {
-                client.screen(id, BotScreens.help(config.maxInputMb()), BotScreens.homeKeys());
+                client.screen(id, BotScreens.help(config.maxInputMb(), pilot), BotScreens.homeKeys(pilot));
                 return;
             }
             config.checkInputSize(media.path("file_size").asLong(0), access == CopyAccess.PRO);
@@ -219,7 +221,11 @@ public class TelegramHandler {
                 throw new IllegalArgumentException("Отправьте MP4/MOV или JPEG/PNG.");
             }
             String caption = message.path("caption").asText("");
-            var parsed = parseCaption(caption, profile.hard() && (!photo || caption.isBlank()));
+            // При восстановлении сохраняем версию, которую задание получило при первом приёме.
+            var item = BotJournal.current();
+            boolean useV3 = item != null && item.savedSnapshot() != null
+                    ? item.videoVersion().equals("video-v3") : pilot;
+            var parsed = parseCaption(caption, profile.hard() && ((!photo && useV3) || caption.isBlank()), useV3);
             if (photo && !parsed.edit().parts().isEmpty()) {
                 throw new IllegalArgumentException("Параметр cut доступен только для видео.");
             }
@@ -228,7 +234,7 @@ public class TelegramHandler {
             var snapshot = BotJournal.snapshot(new BotJournal.Snapshot(
                     profile.mode(), copies, options.speed(), options.scale(), !photo && profile.mirrorVideo(),
                     basePeriod,
-                    access == CopyAccess.PRO, parsed.edit()));
+                    access == CopyAccess.PRO, parsed.edit()), useV3);
             queue(id, message.path("message_id").asLong(), media.path("file_id").asText(), photo, snapshot);
         } catch (IllegalArgumentException ex) {
             client.message(id, "⚠️ Проверьте параметры. " + ex.getMessage());
@@ -309,6 +315,10 @@ public class TelegramHandler {
     record Caption(ProcessingOptions options, VideoEdit edit) {}
 
     static Caption parseCaption(String caption, boolean hard) {
+        return parseCaption(caption, hard, true);
+    }
+
+    private static Caption parseCaption(String caption, boolean hard, boolean pilot) {
         VideoEdit edit = VideoEdit.FULL;
         double speed = hard ? 1.04 : 1.01;
         double scale = hard ? .94 : .98;
@@ -320,9 +330,13 @@ public class TelegramHandler {
                         || !Set.of("speed", "scale", "cut").contains(pair[0])
                         || !seen.add(pair[0])) {
                     throw new IllegalArgumentException(
-                            "Пример подписи — speed=1.01 scale=0.98 cut=4-8,0-2.");
+                            pilot ? "Пример подписи — speed=1.01 scale=0.98 cut=4-8,0-2."
+                                    : "Пример подписи — speed=1.01 scale=0.98.");
                 }
                 if (pair[0].equals("cut")) {
+                    if (!pilot) {
+                        throw new IllegalArgumentException("Монтаж доступен только участникам пилота.");
+                    }
                     edit = VideoEdit.parse(pair[1]);
                     continue;
                 }

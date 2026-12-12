@@ -74,12 +74,13 @@ class TelegramFeedback {
         store.delivered(id, chat);
         String prefix = "fb:" + id;
         boolean photo = "Фото".equals(row.getProperty("media"));
+        boolean extended = !photo && "video-v3".equals(row.getProperty("version"));
         if (fields.length == 2) {
             var buttons = new java.util.ArrayList<Map<String, String>>();
             buttons.add(BotScreens.button("✅ " + RESULTS.get("ok"), prefix + ":ok"));
-            buttons.add(BotScreens.button(photo ? "🔁 Распознан повтор" : "🔁 Уведомление о повторе",
+            buttons.add(BotScreens.button(extended ? "🔁 Уведомление о повторе" : "🔁 Распознан повтор",
                     prefix + ":dup"));
-            if (!photo) {
+            if (extended) {
                 for (String code : List.of("upload", "limited", "low")) {
                     buttons.add(BotScreens.button(RESULTS.get(code), prefix + ":" + code));
                 }
@@ -95,7 +96,7 @@ class TelegramFeedback {
             showSaved(chat, messageId, id, row.getProperty("result"));
             return;
         }
-        if (!RESULTS.containsKey(result) || (photo && List.of("upload", "limited", "low").contains(result))) {
+        if (!RESULTS.containsKey(result) || (!extended && List.of("upload", "limited", "low").contains(result))) {
             throw new IllegalArgumentException("Неизвестный результат публикации.");
         }
         if ("wait".equals(result) && fields.length == 3) {

@@ -295,7 +295,14 @@ final class BotJournal {
         }
 
         synchronized Snapshot snapshot(Snapshot requested) throws IOException {
+            return snapshot(requested, true);
+        }
+
+        synchronized Snapshot snapshot(Snapshot requested, boolean pilot) throws IOException {
             if (!data.containsKey("mode")) {
+                if (!pilot && (requested.creative() != null || !requested.edit().parts().isEmpty())) {
+                    throw new IllegalArgumentException("Монтаж доступен только участникам пилота.");
+                }
                 data.setProperty("mode", requested.mode());
                 data.setProperty("paid-base", requested.basePeriod());
                 data.setProperty("pro", Boolean.toString(requested.pro()));
@@ -304,7 +311,9 @@ final class BotJournal {
                 data.setProperty("scale", Double.toString(requested.scale()));
                 data.setProperty("mirrorVideo", Boolean.toString(requested.mirrorVideo()));
                 data.setProperty("variant-key", UUID.randomUUID().toString());
-                data.setProperty("video-version", "video-v3");
+                if (pilot) {
+                    data.setProperty("video-version", "video-v3");
+                }
                 if (requested.creative() != null) {
                     requested.creative().save(data);
                 }
@@ -391,7 +400,11 @@ final class BotJournal {
     }
 
     static Snapshot snapshot(Snapshot requested) throws IOException {
-        return current() == null ? requested : current().snapshot(requested);
+        return snapshot(requested, true);
+    }
+
+    static Snapshot snapshot(Snapshot requested, boolean pilot) throws IOException {
+        return current() == null ? requested : current().snapshot(requested, pilot);
     }
 
     static void sending(boolean value) throws IOException {

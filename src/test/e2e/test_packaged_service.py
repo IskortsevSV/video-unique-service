@@ -251,6 +251,29 @@ class CreativePilotTest(PackagedServiceCase):
 
 
 class MirrorVideoTest(PackagedServiceCase):
+    def test_outside_pilot_keeps_video_v2_even_for_feedback_admin(self):
+        bot = self.bot
+        chat = 42
+        bot.message(chat, text="/start")
+        home = bot.wait_for("sendMessage", chat, "студия копий")
+        self.assertNotIn("Creative", str(home["reply_markup"]))
+        bot.message(chat, text="/help")
+        self.assertNotIn("cut=", bot.wait_for("sendMessage", chat, "Как это работает")["text"])
+        source = bot.media["source.mp4"]
+        subprocess.run([FFMPEG, "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
+                        "testsrc2=s=160x96:r=25:d=2", "-c:v", "libx264", source],
+                       check=True, timeout=20)
+        document = {"file_id": source.name, "file_name": source.name, "file_size": source.stat().st_size}
+        bot.message(chat, caption="cut=0-1", document=document)
+        bot.wait_for("sendMessage", chat, "только участникам пилота")
+        bot.message(chat, document=document)
+        result = bot.wait_for("sendVideo", chat)
+        self.assertNotIn("video-v3", result["caption"])
+        self.assertNotIn("Проверено кадров", result["caption"])
+        bot.wait_for("sendMessage", chat, "Все копии отправлены")
+        bot.message(chat, text="/feedback_stats")
+        bot.wait_for("sendMessage", chat, "video-v2")
+
     def test_timeline_selection_and_feedback_group(self):
         bot = self.bot
         chat = 44

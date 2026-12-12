@@ -18,6 +18,22 @@ import java.nio.file.Path;
 class BotJournalTest {
     @TempDir Path directory;
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void keepsOriginalVersionWhenPilotMembershipChangesDuringRestart(boolean pilot) throws Exception {
+        var offset = directory.resolve("offset");
+        var update = new JsonMapper().readTree("{\"update_id\":100}");
+        var requested = new BotJournal.Snapshot("hard", 3, 1.04, .94);
+        var item = new BotJournal(offset).stage(update);
+        item.snapshot(requested, pilot);
+        item.delivered(1);
+        var restored = new BotJournal(offset).stage(update);
+        assertEquals(requested, restored.snapshot(requested, !pilot));
+        assertEquals(pilot ? "video-v3" : "video-v2", restored.videoVersion());
+        assertEquals(item.variantKey(), restored.variantKey());
+        assertEquals(1, restored.sent());
+    }
+
     @Test
     void preservesEditOrderAndSkipsDeliveredCopiesAfterRestart() throws Exception {
         var offset = directory.resolve("offset");
