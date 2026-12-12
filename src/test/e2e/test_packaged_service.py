@@ -45,6 +45,16 @@ def stop_app(app):
 
 
 class PackagedServiceCase(unittest.TestCase):
+    def video_result(self, message, mode, copy=1, total=1):
+        self.assertEqual(f"✨ <b>Видео · копия {copy}/{total}</b>\nРежим: {mode}", message["caption"])
+        button = message["reply_markup"]["inline_keyboard"][0][0]
+        self.assertIn("Сообщить результат публикации", button["text"])
+        key = button["callback_data"].removeprefix("fb:")
+        self.assertRegex(key, r"^[a-f0-9]{32}$")
+        record = self.state / "feedback" / f"{key}.properties"
+        return dict(line.split("=", 1) for line in record.read_text("ascii").splitlines()
+                    if "=" in line and not line.startswith("#"))
+
     @classmethod
     def setUpClass(cls):
         directory = tempfile.TemporaryDirectory(prefix="vuniq-e2e-")
@@ -235,8 +245,8 @@ class CreativePilotTest(PackagedServiceCase):
         speech.write_bytes(narration)
         bot.click(ready, "Получить MP4")
         final = bot.wait_for("sendVideo", chat)
-        self.assertIn("Creative", final["caption"])
-        self.assertIn("авторская озвучка", final["caption"])
+        row = self.video_result(final, "🎞 Creative")
+        self.assertNotIn("originalVolume", row)
         file.write_bytes(final["video"])
         info = probe(file)
         self.assertEqual(640, info["streams"][0]["height"])
@@ -268,8 +278,7 @@ class MirrorVideoTest(PackagedServiceCase):
         bot.wait_for("sendMessage", chat, "только участникам пилота")
         bot.message(chat, document=document)
         result = bot.wait_for("sendVideo", chat)
-        self.assertNotIn("video-v3", result["caption"])
-        self.assertNotIn("Проверено кадров", result["caption"])
+        self.assertEqual("video-v2", self.video_result(result, "Basic")["version"])
         bot.wait_for("sendMessage", chat, "Все копии отправлены")
         bot.message(chat, text="/feedback_stats")
         bot.wait_for("sendMessage", chat, "video-v2")
@@ -288,10 +297,10 @@ class MirrorVideoTest(PackagedServiceCase):
                 bot.wait_for("sendMessage", chat, "выходит за конец видео")
                 continue
             result = bot.wait_for("sendVideo", chat)
-            self.assertIn("Монтаж, с · 8-12,0-4", result["caption"])
-            self.assertIn("по всей длине", result["caption"])
-            self.assertIn("Проверено кадров · 32", result["caption"])
-            self.assertLessEqual(len(result["caption"]), 1024)
+            row = self.video_result(result, "Basic")
+            self.assertEqual("true", row["edited"])
+            self.assertEqual("FULL", row["coverage"])
+            self.assertEqual("32", row["frames"])
             output = self.state / "cut.mp4"
             output.write_bytes(result["video"])
             self.assertAlmostEqual(8, float(probe(output)["format"]["duration"]), delta=.1)
@@ -330,12 +339,10 @@ class MirrorVideoTest(PackagedServiceCase):
                     "file_id": source.name, "file_name": source.name, "file_size": source.stat().st_size})
                 for index in range(1, 4):
                     copy = bot.wait_for("sendVideo", chat)
-                    self.assertIn(f"копия {index}/3", copy["caption"])
-                    self.assertIn("video-v3", copy["caption"])
-                    self.assertIn("С исходником · кадры", copy["caption"])
-                    self.assertEqual(index > 1, "С предыдущей копией" in copy["caption"])
-                    self.assertIn("динамика громкости" if audio else "без звука", copy["caption"])
-                    self.assertLessEqual(len(copy["caption"]), 1024)
+                    row = self.video_result(copy, "🔥 Hard" if mode == "Hard" else mode, index, 3)
+                    self.assertEqual("video-v3", row["version"])
+                    self.assertIn("originalFrames", row)
+                    self.assertEqual(index > 1, "previousCopyFrames" in row)
                     output = self.state / "check.mp4"
                     output.write_bytes(copy["video"])
                     info = probe(output)
@@ -360,9 +367,10 @@ class MirrorVideoTest(PackagedServiceCase):
                 "file_id": source.name, "file_name": source.name, "file_size": source.stat().st_size})
             for index in range(3):
                 result = bot.wait_for("sendVideo", chat)
+                row = self.video_result(result, "🔥 Hard", index + 1, 3)
                 if index == 0:
-                    self.assertIn(f"Скорость: {speed}x", result["caption"])
-                zoom = float(result["caption"].split("Масштаб: ")[1].split("x")[0])
+                    self.assertEqual(speed, row["speed"])
+                zoom = float(row["effectiveScale"])
                 self.assertTrue(scale * 1.08 <= zoom <= scale * 1.14, zoom)
             bot.wait_for("sendMessage", chat, "Все копии отправлены")
 

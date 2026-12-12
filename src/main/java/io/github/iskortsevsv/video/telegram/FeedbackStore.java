@@ -2,6 +2,7 @@ package io.github.iskortsevsv.video.telegram;
 
 import io.github.iskortsevsv.video.config.TelegramProperties;
 import io.github.iskortsevsv.video.dto.ProcessingOptions;
+import io.github.iskortsevsv.video.service.VideoComparison;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
@@ -31,7 +32,30 @@ class FeedbackStore {
     }
 
     /** Параметры готовой копии. В журнале отзывов нет пути, имени или содержимого файла. */
-    record Export(String series, ProcessingOptions options, double effectiveScale, boolean edited) {}
+    record Export(String series, ProcessingOptions options, double effectiveScale, boolean edited,
+            VideoComparison.Result comparison) {}
+
+    /** Сохраняет только итоговые измерения, без кадров, аудио или хешей файлов. */
+    private static void measurements(Properties row, VideoComparison.Result comparison) {
+        if (comparison == null) return;
+        row.setProperty("coverage", comparison.coverage().name());
+        scores(row, "original", comparison.original());
+        scores(row, "previousCopy", comparison.previous());
+        var quality = comparison.quality();
+        if (quality != null) {
+            row.setProperty("frames", Integer.toString(quality.frames()));
+            row.setProperty("borders", Boolean.toString(quality.borders()));
+            row.setProperty("shadows", Boolean.toString(quality.shadows()));
+            row.setProperty("highlights", Boolean.toString(quality.highlights()));
+            row.setProperty("firstWarningSecond", Integer.toString(quality.firstWarningSecond()));
+        }
+    }
+
+    private static void scores(Properties row, String prefix, VideoComparison.Scores scores) {
+        if (scores == null) return;
+        if (scores.frames() != null) row.setProperty(prefix + "Frames", scores.frames().toString());
+        if (scores.volume() != null) row.setProperty(prefix + "Volume", scores.volume().toString());
+    }
 
     String prepare(long chat, long sourceMessage, int copy, boolean photo,
             String mode, String version) throws IOException {
@@ -63,6 +87,7 @@ class FeedbackStore {
                 row.setProperty("effectiveScale", Double.toString(export.effectiveScale()));
                 row.setProperty("mirror", Boolean.toString(export.options().mirrorVideo()));
                 row.setProperty("edited", Boolean.toString(export.edited()));
+                measurements(row, export.comparison());
             }
             TelegramStateFiles.write(path, row);
         }
