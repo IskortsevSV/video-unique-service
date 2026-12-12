@@ -180,8 +180,16 @@ final class BotJournal {
             if (!Set.of("true", "false").contains(data.getProperty("mirrorVideo", "false"))) {
                 throw new IllegalArgumentException("Invalid mirrorVideo setting");
             }
-            if (!Set.of("basic", "hard").contains(data.getProperty("mode")) || copies < 1 || copies > 10 || sent > copies) {
+            if (!Set.of("basic", "hard", "creative").contains(data.getProperty("mode"))
+                    || copies < 1 || copies > 10 || sent > copies) {
                 throw new IllegalArgumentException("Invalid job settings");
+            }
+            var creative = CreativePlan.read(data);
+            if (creative != null && (copies != 1 || !"video-v3".equals(data.getProperty("video-version"))
+                    || !"1.0".equals(data.getProperty("speed")) || !"1.0".equals(data.getProperty("scale"))
+                    || !"false".equals(data.getProperty("mirrorVideo"))
+                    || (creative.preview() && !data.getProperty("paid-base", "").isEmpty()))) {
+                throw new IllegalArgumentException("Invalid Creative job");
             }
             new io.github.iskortsevsv.video.dto.ProcessingOptions(
                     Double.parseDouble(data.getProperty("speed")), Double.parseDouble(data.getProperty("scale")));
@@ -297,10 +305,20 @@ final class BotJournal {
                 data.setProperty("mirrorVideo", Boolean.toString(requested.mirrorVideo()));
                 data.setProperty("variant-key", UUID.randomUUID().toString());
                 data.setProperty("video-version", "video-v3");
+                if (requested.creative() != null) {
+                    requested.creative().save(data);
+                }
                 if (!requested.edit().parts().isEmpty()) {
                     data.setProperty("cut", requested.edit().ranges());
                 }
                 persist();
+            }
+            return savedSnapshot();
+        }
+
+        synchronized Snapshot savedSnapshot() {
+            if (!data.containsKey("mode")) {
+                return null;
             }
             return new Snapshot(
                     data.getProperty("mode"),
@@ -309,7 +327,8 @@ final class BotJournal {
                     Double.parseDouble(data.getProperty("scale")),
                     Boolean.parseBoolean(data.getProperty("mirrorVideo", "false")),
                     data.getProperty("paid-base", ""), Boolean.parseBoolean(data.getProperty("pro", "false")),
-                    data.containsKey("cut") ? VideoEdit.parse(data.getProperty("cut")) : VideoEdit.FULL);
+                    data.containsKey("cut") ? VideoEdit.parse(data.getProperty("cut")) : VideoEdit.FULL,
+                    CreativePlan.read(data));
         }
 
         synchronized int sent() {
@@ -354,7 +373,11 @@ final class BotJournal {
 
     /** Фиксирует параметры обработки, выбранные при приёме задания. */
     record Snapshot(String mode, int copies, double speed, double scale, boolean mirrorVideo,
-            String basePeriod, boolean pro, VideoEdit edit) {
+            String basePeriod, boolean pro, VideoEdit edit, CreativePlan creative) {
+        Snapshot(String mode, int copies, double speed, double scale, boolean mirrorVideo,
+                String basePeriod, boolean pro, VideoEdit edit) {
+            this(mode, copies, speed, scale, mirrorVideo, basePeriod, pro, edit, null);
+        }
         Snapshot(String mode, int copies, double speed, double scale, boolean mirrorVideo) {
             this(mode, copies, speed, scale, mirrorVideo, "", false, VideoEdit.FULL);
         }

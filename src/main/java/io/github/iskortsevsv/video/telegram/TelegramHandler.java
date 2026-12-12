@@ -28,6 +28,7 @@ public class TelegramHandler {
     private final TelegramFeedback feedback;
     private final TelegramMaterials materials;
     private final PaidAccess paid;
+    private final CreativeEditor creative;
 
     public TelegramHandler(
             TelegramClient client,
@@ -36,7 +37,8 @@ public class TelegramHandler {
             BotJobs jobs,
             MediaBatchService batches,
             TelegramFeedback feedback,
-            TelegramMaterials materials, PaidAccess paid) {
+            TelegramMaterials materials, PaidAccess paid, CreativeEditor creative) {
+        this.creative = creative;
         this.paid = paid;
         this.client = client;
         this.config = config;
@@ -108,6 +110,11 @@ public class TelegramHandler {
             boolean high = config.highChatIds().contains(id);
             var access = period == null ? (high ? CopyAccess.HIGH : CopyAccess.BASIC)
                     : period.plan() == CopyAccess.BASE && high ? CopyAccess.BASE_HIGH : period.plan();
+            String basePeriod = period != null && period.plan() == CopyAccess.BASE && !high ? period.id() : "";
+            if (creative.handle(id, message, action, callback, basePeriod, access == CopyAccess.PRO,
+                    snapshot -> queue(id, snapshot.creative().source(), snapshot.creative().file(), false, snapshot))) {
+                return;
+            }
             boolean basicOnly = access == CopyAccess.BASE;
             if (basicOnly && profile.hard()) {
                 profile = new BotUserStore.Profile("basic", profile.videoCopies(), profile.photoCopies(),
@@ -181,7 +188,7 @@ public class TelegramHandler {
                             callback,
                             message,
                             BotScreens.home(chat.path("first_name").asText("друг")),
-                            BotScreens.homeKeys());
+                            BotScreens.homeKeys(creative.enabled(id)));
                     return;
                 }
                 default -> {
@@ -220,57 +227,60 @@ public class TelegramHandler {
             int copies = access.selected(profile, photo);
             var snapshot = BotJournal.snapshot(new BotJournal.Snapshot(
                     profile.mode(), copies, options.speed(), options.scale(), !photo && profile.mirrorVideo(),
-                    period != null && period.plan() == CopyAccess.BASE && !high ? period.id() : "",
+                    basePeriod,
                     access == CopyAccess.PRO, parsed.edit()));
-            long progress =
-                    client.screen(
-                            id,
-                            "⏳ <b>Файл принят</b>\nКопий: "
-                                    + snapshot.copies()
-                                    + " · Режим: "
-                                    + (snapshot.hard() ? "Hard" : "Basic")
-                                    + "\nОжидает обработки…",
-                            Map.of("inline_keyboard", List.of()));
-            boolean isPhoto = photo;
-            String fileId = media.path("file_id").asText();
-            Runnable process = () -> {
-                try {
-                    if (!snapshot.basePeriod().isEmpty()
-                            && !paid.admit(snapshot.basePeriod(), message.path("message_id").asLong())) {
-                        client.edit(id, progress, "Все 50 исходников этого периода Base использованы.",
-                                BotScreens.backKeys());
-                        return;
-                    }
-                } catch (java.io.IOException ex) {
-                    throw new java.io.UncheckedIOException(ex);
-                }
-                long source = message.path("message_id").asLong();
-                try {
-                    batches.run(id, source, progress, fileId, isPhoto, snapshot);
-                } finally {
-                    if (!snapshot.basePeriod().isEmpty() && BotJournal.current() != null
-                            && BotJournal.sent() == 0 && !BotJournal.uncertain()) {
-                        try {
-                            paid.release(snapshot.basePeriod(), source);
-                        } catch (java.io.IOException ex) {
-                            throw new java.io.UncheckedIOException(ex);
-                        }
-                    }
-                }
-            };
-            if (!(snapshot.pro() ? jobs.submitPro(id, process) : jobs.submit(id, process))) {
-                client.edit(
-                        id,
-                        progress,
-                        "⏳ У вас уже есть задание или очередь заполнена. Дождитесь результата и"
-                            + " отправьте файл снова.",
-                        BotScreens.homeKeys());
-            }
+            queue(id, message.path("message_id").asLong(), media.path("file_id").asText(), photo, snapshot);
         } catch (IllegalArgumentException ex) {
             client.message(id, "⚠️ Проверьте параметры. " + ex.getMessage());
         } catch (java.io.IOException ex) {
             throw new java.io.UncheckedIOException("Cannot persist Telegram state", ex);
         }
+    }
+
+    private boolean queue(long id, long source, String fileId, boolean isPhoto, BotJournal.Snapshot snapshot) {
+        long progress =
+                client.screen(
+                        id,
+                        "⏳ <b>Файл принят</b>\nКопий: "
+                                + snapshot.copies()
+                                + " · Режим: "
+                                + (snapshot.creative() != null ? "Creative" : snapshot.hard() ? "Hard" : "Basic")
+                                + "\nОжидает обработки…",
+                        Map.of("inline_keyboard", List.of()));
+        Runnable process = () -> {
+            try {
+                if (!snapshot.basePeriod().isEmpty()
+                        && !paid.admit(snapshot.basePeriod(), source)) {
+                    client.edit(id, progress, "Все 50 исходников этого периода Base использованы.",
+                            BotScreens.backKeys());
+                    return;
+                }
+            } catch (java.io.IOException ex) {
+                throw new java.io.UncheckedIOException(ex);
+            }
+            try {
+                batches.run(id, source, progress, fileId, isPhoto, snapshot);
+            } finally {
+                if (!snapshot.basePeriod().isEmpty() && BotJournal.current() != null
+                        && BotJournal.sent() == 0 && !BotJournal.uncertain()) {
+                    try {
+                        paid.release(snapshot.basePeriod(), source);
+                    } catch (java.io.IOException ex) {
+                        throw new java.io.UncheckedIOException(ex);
+                    }
+                }
+            }
+        };
+        if (!(snapshot.pro() ? jobs.submitPro(id, process) : jobs.submit(id, process))) {
+            client.edit(
+                    id,
+                    progress,
+                    "⏳ У вас уже есть задание или очередь заполнена. Дождитесь результата и"
+                        + " отправьте файл снова.",
+                    BotScreens.homeKeys());
+            return false;
+        }
+        return true;
     }
 
     private void show(long chat, boolean callback, JsonNode message, String text, Object keyboard) {

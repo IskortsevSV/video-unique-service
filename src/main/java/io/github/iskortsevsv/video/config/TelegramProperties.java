@@ -19,7 +19,8 @@ public record TelegramProperties(
         @DefaultValue Set<Long> feedbackAdminIds,
         @DefaultValue("false") boolean feedbackUploadsEnabled,
         @DefaultValue("false") boolean referenceEnabled,
-        @DefaultValue Set<Long> highChatIds) {
+        @DefaultValue Set<Long> highChatIds,
+        @DefaultValue Set<Long> creativeChatIds) {
     private static final long BYTES_PER_MB = 1_000_000L;
 
     @ConstructorBinding
@@ -27,6 +28,10 @@ public record TelegramProperties(
         allowedChatIds = allowedChatIds == null ? Set.of() : Set.copyOf(allowedChatIds);
         feedbackAdminIds = feedbackAdminIds == null ? Set.of() : Set.copyOf(feedbackAdminIds);
         highChatIds = highChatIds == null ? Set.of() : Set.copyOf(highChatIds);
+        creativeChatIds = creativeChatIds == null ? Set.of() : Set.copyOf(creativeChatIds);
+        if (creativeChatIds.stream().anyMatch(id -> id <= 0)) {
+            throw new IllegalArgumentException("Creative pilot chat IDs must be positive");
+        }
         if (highChatIds.stream().anyMatch(id -> id <= 0)) {
             throw new IllegalArgumentException("High access chat IDs must be positive");
         }
@@ -45,6 +50,13 @@ public record TelegramProperties(
 
     public TelegramProperties(boolean enabled, String token, Path offsetFile, Set<Long> allowedChatIds) {
         this(enabled, token, offsetFile, allowedChatIds, 8081, null);
+    }
+
+    public TelegramProperties(boolean enabled, String token, Path offsetFile, Set<Long> allowedChatIds,
+            int localApiPort, Path localApiFiles, Set<Long> feedbackAdminIds,
+            boolean feedbackUploadsEnabled, boolean referenceEnabled, Set<Long> highChatIds) {
+        this(enabled, token, offsetFile, allowedChatIds, localApiPort, localApiFiles, feedbackAdminIds,
+                feedbackUploadsEnabled, referenceEnabled, highChatIds, Set.of());
     }
 
     public TelegramProperties(boolean enabled, String token, Path offsetFile, Set<Long> allowedChatIds,

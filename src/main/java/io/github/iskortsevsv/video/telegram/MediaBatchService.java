@@ -1,6 +1,7 @@
 package io.github.iskortsevsv.video.telegram;
 
 import io.github.iskortsevsv.video.dto.ProcessingOptions;
+import io.github.iskortsevsv.video.service.CreativeOverlay;
 import io.github.iskortsevsv.video.service.HashService;
 import io.github.iskortsevsv.video.service.PhotoProcessor;
 import io.github.iskortsevsv.video.service.VideoComparison;
@@ -11,6 +12,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -54,6 +56,12 @@ public class MediaBatchService {
             boolean photo,
             BotJournal.Snapshot profile) {
         var base = new ProcessingOptions(profile.speed(), profile.scale(), profile.mirrorVideo());
+        var creative = profile.creative();
+        boolean preview = creative != null && creative.preview();
+        boolean dubbed = creative != null && !creative.voice().isEmpty();
+        if (creative != null && BotJournal.sent() > 0) {
+            return;
+        }
         if (BotJournal.uncertain()) {
             client.message(
                     chat,
@@ -80,8 +88,10 @@ public class MediaBatchService {
                             String variantKey = photo ? null : BotJournal.variantKey();
                             String version = photo ? "photo-v1" : BotJournal.videoVersion();
                             boolean useV3 = version.equals("video-v3");
-                            var comparison = useV3 && info != null
-                                    ? videos.comparison(workspace, input, info) : null;
+                            var comparison = useV3 && !preview && info != null
+                                    ? videos.comparison(workspace, input, dubbed
+                                            ? new VideoProcessor.VideoInfo(false, info.durationSeconds(), info.edit())
+                                            : info) : null;
                             for (int i = 0; i < profile.copies(); i++) {
                                 if (i < BotJournal.sent()) {
                                     progress.state(i, "Завершено ✅");
@@ -100,6 +110,29 @@ public class MediaBatchService {
                                 if (photo) {
                                     photos.process(
                                             input, output, options.scale(), profile.hard(), i + 1);
+                                } else if (creative != null) {
+                                    Path voice = null;
+                                    if (dubbed) {
+                                        voice = workspace.file("creative-audio");
+                                        client.download(creative.voice(), voice);
+                                        if (Files.size(voice) > 20_000_000) {
+                                            throw new IllegalArgumentException("Для озвучки доступно до 20 МБ.");
+                                        }
+                                    }
+                                    var overlay = new CreativeOverlay(CreativeOverlay.title(workspace, creative.title()),
+                                            voice, creative.mix(), preview);
+                                    videos.creative(input, output, info, overlay, percent ->
+                                            progress.state(index, "Creative · " + percent + "%"));
+                                    if (preview) {
+                                        sendWithRetry(chat, reply, output,
+                                                "🎞 Предпросмотр Creative · до 480 пикселей\n"
+                                                        + "Проверьте сцены, титр и звук. Экспорт создаст один MP4 "
+                                                        + "в исходном разрешении с округлением до чётных размеров.",
+                                                false, creative.previewKeys());
+                                        BotJournal.delivered(1);
+                                        progress.state(i, "Предпросмотр готов");
+                                        return;
+                                    }
                                 } else {
                                     scale = videos.process(
                                             input,
@@ -138,7 +171,7 @@ public class MediaBatchService {
                                                 + "/"
                                                 + profile.copies()
                                                 + "</b>\nРежим: "
-                                                + (profile.hard() ? "🔥 Hard" : "Basic")
+                                                + (creative != null ? "🎞 Creative" : profile.hard() ? "🔥 Hard" : "Basic")
                                                 + (useV3 ? " · " + version : "")
                                                 + (profile.edit().parts().isEmpty() ? ""
                                                         : "\nМонтаж, с · " + profile.edit().ranges())
@@ -154,7 +187,7 @@ public class MediaBatchService {
                                                         ? String.format(Locale.ROOT, "%.4f", scale)
                                                         : Double.toString(options.scale()))
                                                 + "x\n"
-                                                + (useV3 ? report(result) : variantKey != null && profile.hard()
+                                                + (useV3 ? report(result, dubbed) : variantKey != null && profile.hard()
                                                         ? "Hard приближает центр кадра и меняет цвет. "
                                                         : "Чёрные поля — результат масштаба. ")
                                                 + "\n✅ Обработка завершена.\n"
@@ -177,6 +210,9 @@ public class MediaBatchService {
                                 Files.deleteIfExists(output);
                             }
                         });
+                if (preview) {
+                    return;
+                }
                 var current = users.get(chat);
                 client.screen(
                         chat,
@@ -194,7 +230,7 @@ public class MediaBatchService {
                                         : "🎁 Демонстрационные 3 исходника использованы. Тестовый"
                                                 + " доступ остаётся бесплатным.")
                                 + "\n\nОтправь следующий файл или измени настройки 👇",
-                        BotScreens.homeKeys());
+                        BotScreens.homeKeys(creative != null));
             } catch (Exception ex) {
                 if (Thread.currentThread().isInterrupted()) {
                     return;
@@ -250,7 +286,7 @@ public class MediaBatchService {
         }
     }
 
-    private static String report(VideoComparison.Result result) {
+    private static String report(VideoComparison.Result result, boolean dubbed) {
         if (result == null || result.original() == null) {
             return "\nСравнение недоступно.\n";
         }
@@ -260,8 +296,9 @@ public class MediaBatchService {
             case DISTRIBUTED -> "начало, середина и конец";
         };
         return "\nСходство · " + scope + "\n"
-                + "С исходником " + scores(result.original(), result.audio())
-                + (result.previous() == null ? "" : "С предыдущей копией " + scores(result.previous(), result.audio()))
+                + "С исходником " + scores(result.original(), result.audio(), dubbed)
+                + (result.previous() == null ? "" : "С предыдущей копией "
+                        + scores(result.previous(), result.audio(), dubbed))
                 + "Чем ближе к 1, тем сильнее сходство. Это не прогноз публикации.\n"
                 + quality(result.quality());
     }
@@ -286,9 +323,10 @@ public class MediaBatchService {
                                 + ". Первый участок около " + quality.firstWarningSecond() + " с.\n");
     }
 
-    private static String scores(VideoComparison.Scores scores, boolean audio) {
+    private static String scores(VideoComparison.Scores scores, boolean audio, boolean dubbed) {
         return "· кадры " + value(scores.frames())
-                + (audio ? " · динамика громкости " + value(scores.volume()) : " · без звука") + "\n";
+                + (dubbed ? " · авторская озвучка"
+                        : audio ? " · динамика громкости " + value(scores.volume()) : " · без звука") + "\n";
     }
 
     private static String value(Double value) {

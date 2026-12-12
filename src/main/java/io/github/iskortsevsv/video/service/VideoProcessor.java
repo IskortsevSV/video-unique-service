@@ -144,7 +144,22 @@ public class VideoProcessor {
             extra = ",eq=contrast=1.04:saturation=1.06:brightness=0.01";
         }
         var args = command(input, output, options, info, useV3 ? scale : options.scale(),
-                extra, useV3 ? null : variantId);
+                extra, useV3 ? null : variantId, null);
+        encode(args, duration, progress);
+        return scale;
+    }
+
+    /** Выпускает авторскую версию в исходном темпе. Предпросмотр ограничен по разрешению. */
+    public void creative(Path input, Path output, VideoInfo info, CreativeOverlay overlay,
+            java.util.function.IntConsumer progress) {
+        if (!(info.durationSeconds() > 0 && info.durationSeconds() <= 180)) {
+            throw new IllegalArgumentException("Для Creative выберите сцены общей длиной до трёх минут.");
+        }
+        var args = command(input, output, new ProcessingOptions(1, 1), info, 1, "", null, overlay);
+        encode(args, info.durationSeconds(), progress);
+    }
+
+    private void encode(List<String> args, double duration, java.util.function.IntConsumer progress) {
         runner.run(
                 args,
                 config.timeout(),
@@ -167,7 +182,6 @@ public class VideoProcessor {
                     }
                 });
         progress.accept(100);
-        return scale;
     }
 
     private record Variant(String color, double zoom) {}
@@ -175,9 +189,10 @@ public class VideoProcessor {
     // У каждого фрагмента свой seek. Это позволяет переставлять сцены без буферизации
     // всего декодированного исходника. Общие фильтры применяются один раз после склейки.
     private static void applyEdit(List<String> inputs, Path input, VideoInfo info,
-            String videoFilter, String audioFilter) {
+            String videoFilter, String audioFilter, CreativeOverlay overlay) {
         var filters = new StringBuilder();
         var labels = new StringBuilder();
+        boolean audio = info.audio() && (overlay == null || overlay.voice() == null || overlay.mix());
         int i = 0;
         for (var part : info.edit().parts()) {
             String length = VideoEdit.seconds(part.length());
@@ -185,7 +200,7 @@ public class VideoProcessor {
                     "-ss", VideoEdit.seconds(part.start()), "-t", length, "-i", input.toString()));
             filters.append("[").append(i).append(":v:0]setpts=PTS-STARTPTS[v").append(i).append("];");
             labels.append("[v").append(i).append("]");
-            if (info.audio()) {
+            if (audio) {
                 filters.append("[").append(i).append(":a:0]asetpts=PTS-STARTPTS,apad=whole_dur=")
                         .append(length).append(",atrim=duration=").append(length)
                         .append("[a").append(i).append("];");
@@ -193,11 +208,24 @@ public class VideoProcessor {
             }
             i++;
         }
-        filters.append(labels).append("concat=n=").append(i).append(":v=1:a=")
-                .append(info.audio() ? "1[video][audio];" : "0[video];")
-                .append("[video]").append(videoFilter).append("[outv]");
-        if (info.audio()) {
-            filters.append(";[audio]").append(audioFilter).append("[outa]");
+        if (i == 0) {
+            inputs.addAll(List.of("-protocol_whitelist", "file", "-threads", "2", "-i", input.toString()));
+            filters.append("[0:v:0]null[video];");
+            if (audio) {
+                filters.append("[0:a:0]anull[audio];");
+            }
+            i = 1;
+        } else {
+            filters.append(labels).append("concat=n=").append(i).append(":v=1:a=")
+                    .append(audio ? "1[video][audio];" : "0[video];");
+        }
+        filters.append("[video]").append(videoFilter).append(overlay == null ? "[outv]" : "[picture]");
+        if (audio) {
+            filters.append(";[audio]").append(audioFilter).append(overlay == null ? "[outa]" : "[sound]");
+        }
+        if (overlay != null) {
+            filters.append(";");
+            overlay.append(inputs, filters, i, audio, VideoEdit.seconds(Math.round(info.durationSeconds() * 1000)));
         }
         inputs.addAll(List.of("-filter_complex_threads", "2", "-filter_complex", filters.toString(),
                 "-map", "[outv]"));
@@ -224,26 +252,33 @@ public class VideoProcessor {
     }
 
     private List<String> command(Path input, Path output, ProcessingOptions options, VideoInfo info,
-            double scale, String extra, String legacyId) {
+            double scale, String extra, String legacyId, CreativeOverlay overlay) {
         String video = (options.mirrorVideo() ? "hflip," : "") + geometry(scale)
                 + String.format(Locale.ROOT, ",setpts=(PTS-STARTPTS)/%.8f", options.speed()) + extra;
-        String audio = "asetpts=PTS-STARTPTS,atempo=" + options.speed();
+        boolean preview = overlay != null && overlay.preview();
+        if (preview) {
+            video += ",scale=w='min(480,iw)':h='min(480,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2";
+        }
+        String audio = overlay == null ? "asetpts=PTS-STARTPTS,atempo=" + options.speed() : "asetpts=PTS-STARTPTS";
         var args = new ArrayList<>(List.of(config.ffmpeg(), "-progress", "pipe:1", "-nostats",
                 "-hide_banner", "-loglevel", "error", "-nostdin", "-y"));
-        boolean edited = !info.edit().parts().isEmpty();
+        boolean edited = !info.edit().parts().isEmpty() || overlay != null;
         if (edited) {
-            applyEdit(args, input, info, video, audio);
+            applyEdit(args, input, info, video, audio, overlay);
         } else {
             args.addAll(List.of("-protocol_whitelist", "file", "-i", input.toString(),
                     "-map", "0:v:0", "-vf", video));
         }
-        args.addAll(List.of("-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        args.addAll(List.of("-c:v", "libx264", "-preset", "veryfast", "-crf", preview ? "31" : "23",
                 "-pix_fmt", "yuv420p", "-threads", "2"));
-        if (info.audio()) {
+        if (info.audio() || (overlay != null && overlay.voice() != null)) {
             args.addAll(edited ? List.of("-map", "[outa]") : List.of("-map", "0:a:0", "-af", audio));
-            args.addAll(List.of("-c:a", "aac", "-b:a", "128k"));
+            args.addAll(List.of("-c:a", "aac", "-b:a", preview ? "64k" : "128k"));
         } else {
             args.add("-an");
+        }
+        if (overlay != null) {
+            args.addAll(List.of("-t", VideoEdit.seconds(Math.round(info.durationSeconds() * 1000))));
         }
         args.addAll(List.of("-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart"));
         if (legacyId != null) {

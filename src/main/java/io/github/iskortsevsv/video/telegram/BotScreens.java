@@ -15,14 +15,18 @@ public final class BotScreens {
 
     /** Создаёт кнопки главного меню. */
     public static Object homeKeys() {
-        return Map.of(
-                "inline_keyboard",
-                List.of(
-                        List.of(button("🎬 Обработать файл", "upload")),
-                        List.of(
-                                button("⚙️ Настройки", "settings"),
-                                button("💎 Подписка", "subscription")),
-                        List.of(button("📖 Как это работает", "help"))));
+        return homeKeys(false);
+    }
+
+    static Object homeKeys(boolean creative) {
+        var rows = new ArrayList<List<Map<String, String>>>();
+        rows.add(List.of(button("🎬 Обработать файл", "upload")));
+        if (creative) {
+            rows.add(List.of(button("🎞 Creative · монтаж", "creative")));
+        }
+        rows.add(List.of(button("⚙️ Настройки", "settings"), button("💎 Подписка", "subscription")));
+        rows.add(List.of(button("📖 Как это работает", "help")));
+        return Map.of("inline_keyboard", rows);
     }
 
     static Object backKeys() {

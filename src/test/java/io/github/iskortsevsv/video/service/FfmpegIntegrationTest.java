@@ -218,6 +218,77 @@ class FfmpegIntegrationTest {
     }
 
     @Test
+    void creativeRendersTitleVoiceAndPreviewOnSilentAndVoicedClips() throws Exception {
+        try (var workspace = new TemporaryWorkspace(directory)) {
+            Path input = workspace.file("input.mp4");
+            Path voice = workspace.file("speech.ogg");
+            Path card = CreativeOverlay.title(workspace, "Тест автора · 100% <свет> & [тени]");
+            runner.run(List.of(ffmpeg, "-y", "-f", "lavfi", "-i", "sine=frequency=900:duration=2",
+                    "-c:a", "libopus", voice.toString()), timeout);
+            for (boolean audio : List.of(false, true)) {
+                var args = new ArrayList<>(List.of(ffmpeg, "-y", "-f", "lavfi", "-i",
+                        "color=gray:s=360x640:r=25:d=7"));
+                if (audio) {
+                    args.addAll(List.of("-f", "lavfi", "-i", "sine=frequency=440:duration=7", "-c:a", "aac"));
+                }
+                args.addAll(List.of("-c:v", "libx264", input.toString()));
+                runner.run(args, timeout);
+                var info = processor.probe(input);
+                if (audio) {
+                    info = info.edited(VideoEdit.parse("4-7,0-3"));
+                }
+                for (boolean preview : List.of(true, false)) {
+                    Path output = workspace.file("export.mp4");
+                    processor.creative(input, output, info,
+                            new CreativeOverlay(card, voice, true, preview), p -> {});
+                    assertEquals(preview ? "270,480" : "360,640", videoDimensions(output));
+                    assertTrue(processor.probe(output).audio());
+                    assertEquals(info.durationSeconds(), processor.probe(output).durationSeconds(), .1);
+                    Path pixels = workspace.file("title.gray");
+                    runner.run(List.of(ffmpeg, "-y", "-i", output.toString(), "-vf",
+                            "fps=1,format=gray", "-f", "rawvideo", pixels.toString()), timeout);
+                    byte[] data = Files.readAllBytes(pixels);
+                    int bright = 0;
+                    int late = 0;
+                    int frameSize = preview ? 270 * 480 : 360 * 640;
+                    for (int i = 0; i < frameSize; i++) {
+                        if (Byte.toUnsignedInt(data[i]) > 175) {
+                            bright++;
+                        }
+                        if (Byte.toUnsignedInt(data[5 * frameSize + i]) > 175) {
+                            late++;
+                        }
+                    }
+                    assertTrue(bright > 100, "Missing title");
+                    assertEquals(0, late);
+                    assertTrue(volume(output, .5) > 250);
+                    assertEquals(audio, volume(output, 4) > 50);
+                }
+                Path voiceOnly = workspace.file("voice-only.mp4");
+                processor.creative(input, voiceOnly, info, new CreativeOverlay(null, voice, false, false), p -> {});
+                assertTrue(volume(voiceOnly, .5) > 250);
+                assertTrue(volume(voiceOnly, 4) < 10);
+                Path original = workspace.file("original.mp4");
+                processor.creative(input, original, info, new CreativeOverlay(card, null, false, false), p -> {});
+                assertEquals(audio, processor.probe(original).audio());
+            }
+        }
+    }
+
+    private double volume(Path file, double position) throws Exception {
+        Path samples = directory.resolve("level.pcm");
+        runner.run(List.of(ffmpeg, "-y", "-ss", Double.toString(position), "-i", file.toString(),
+                "-t", "0.5", "-ac", "1", "-ar", "8000", "-f", "s16le", samples.toString()), timeout);
+        var buffer = java.nio.ByteBuffer.wrap(Files.readAllBytes(samples)).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        assertTrue(buffer.remaining() >= 7000);
+        double sum = 0;
+        while (buffer.remaining() >= 2) {
+            sum += Math.abs((int) buffer.getShort());
+        }
+        return sum / (buffer.capacity() / 2);
+    }
+
+    @Test
     void rejectsDisguisedGarbage() throws Exception {
         Path input = Files.writeString(directory.resolve("bad.mp4"), "not a video");
         assertEquals(
